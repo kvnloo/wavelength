@@ -9,3 +9,7 @@ dist/
 *.db
 *.db-wal
 *.db-shm
+atlas/node_modules/
+atlas/dist/
+atlas/engine/
+atlas/data/atlas.json

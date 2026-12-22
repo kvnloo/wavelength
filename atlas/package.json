@@ -1,0 +1,14 @@
+{
+  "name": "wavelength-atlas",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Radial Atlas adapter for Wavelength (single-player local social & OSS graph).",
+  "dependencies": {
+    "atlas-engine": "github:kvnloo/radial-atlas#1f5acb3"
+  },
+  "scripts": {
+    "build": "node ./node_modules/atlas-engine/tools/bundle.mjs . ./dist",
+    "serve": "node ./node_modules/atlas-engine/tools/serve.mjs ./dist 7743"
+  }
+}

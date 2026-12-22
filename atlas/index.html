@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+<meta name="theme-color" content="#0d1112" />
+<meta name="robots" content="noindex" />
+<title>Wavelength · Radial Atlas</title>
+<link rel="icon" href="data:," />
+<link rel="stylesheet" href="./engine/src/ui/fonts.css" />
+<link rel="stylesheet" href="./engine/src/ui/style.css" />
+<style>
+  :root {
+    --acc: #d7b986;
+  }
+  .brand .dot {
+    background: conic-gradient(#5fd3dc, #d7b986, #f0b354, #63c78a, #5fd3dc);
+  }
+  .search:focus-within {
+    border-color: #d7b986;
+    box-shadow: 0 0 0 3px rgba(215, 185, 134, 0.22);
+  }
+  .chip.on,
+  .lbtn:focus-visible,
+  #views button.on {
+    border-color: #d7b986;
+    box-shadow: 0 0 0 1px rgba(215, 185, 134, 0.55);
+  }
+  .pft .pf0 {
+    max-width: min(230px, 44vw);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pfr th.pf0 {
+    white-space: nowrap;
+  }
+  .pfr th b {
+    display: inline-block;
+    max-width: calc(min(230px, 44vw) - 26px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+  }
+  @media (max-width: 720px) {
+    html, body {
+      font-size: 15px;
+    }
+    .search,
+    #q {
+      min-height: 44px;
+    }
+    .chip,
+    .ib,
+    .ib.sm,
+    .motion,
+    .sortbtn,
+    #views button,
+    .lbtn,
+    .lrow,
+    .ptab,
+    #body th button {
+      min-height: 44px;
+    }
+    .ib,
+    .ib.sm,
+    .motion {
+      min-width: 44px;
+    }
+  }
+</style>
+</head>
+<body>
+<script type="module">
+import { createAtlasApp } from "./engine/src/app/app.js";
+import adapter from "./adapter.js";
+createAtlasApp({ root: document.body, adapter });
+</script>
+</body>
+</html>

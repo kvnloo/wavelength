@@ -1,0 +1,14 @@
+[Unit]
+Description=Wavelength local social graph and Radial Atlas UI (localhost only)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/wavelength
+Environment=WAVELENGTH_DATA_DIR=%h/.wavelength
+ExecStart=/opt/wavelength/.venv/bin/wavelength serve --port 7742 --atlas-dir /opt/wavelength/atlas/dist
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
