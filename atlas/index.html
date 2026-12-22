@@ -26,6 +26,22 @@
     border-color: #d7b986;
     box-shadow: 0 0 0 1px rgba(215, 185, 134, 0.55);
   }
+  .pft .pf0 {
+    max-width: min(230px, 44vw);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pfr th.pf0 {
+    white-space: nowrap;
+  }
+  .pfr th b {
+    display: inline-block;
+    max-width: calc(min(230px, 44vw) - 26px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+  }
   @media (max-width: 720px) {
     html, body {
       font-size: 15px;
