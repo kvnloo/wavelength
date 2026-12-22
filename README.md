@@ -1,53 +1,64 @@
 # Wavelength
 
-Wavelength is a local-first map of the people you build with. It keeps one SQLite file on your machine that links the same person across GitHub, X, LinkedIn, YouTube, Bluesky and Mastodon, and it only links two accounts when there is a public proof that they belong together.
+Wavelength is single-player, local-first infrastructure for your own Nexus SQLite graph and [Radial Atlas](https://github.com/kvnloo/radial-atlas) frontend. It keeps one SQLite file on your machine that links the same person across GitHub, X, LinkedIn, YouTube, Bluesky and Mastodon, and it only links two accounts when there is a public proof that they belong together.
 
-You can ask it who someone is, how you are connected to them, whether you owe them a reply, and whether it is a good moment to message them. It speaks MCP, so an agent can ask the same questions. It never sends a message. It drafts one and hands you a deep link.
+You can explore your active repos, cross-platform friends, creators, and collaboration opportunities on a radial map, ask who someone is, see warm paths, track owed replies, and check whether a DM is polite right now. It speaks MCP and localhost HTTP, and it never sends a message — it drafts one and hands you a deep link.
 
-Python 3.10 or newer, no required dependencies, AGPL-3.0-or-later.
+Python 3.10 or newer, no required Python runtime dependencies, AGPL-3.0-or-later.
 
 ## What it does
 
 - **People and creators.** One entity per person, with every identity attached to it. An identity needs a proof string (a reciprocal `rel=me` link, a GitHub profile social account, a backlink in a YouTube description). No proof, no link.
+- **Radial Atlas frontend.** Four ring-1 surfaces (**Repos**, **People**, **Creators**, **Opportunities**) with **Surface**, **Warmth**, and **Velocity** lenses, curved cross-link silk bridges on selection, sortable Portfolio table, and mobile-first layout.
 - **Warm paths.** Shortest chains between you and someone else, each hop with an evidence URL you can open.
 - **Reciprocity.** A small state machine (untouched, value shipped, public reciprocation, awaiting reply, 30 day cooldown, do not contact) that tells you whether a DM is polite right now.
 - **Owed threads.** Issues and PRs where someone is waiting on you.
 - **Radar and pulse.** New repos in orgs you watch, and who has been active lately, with recency decay.
 - **Playbooks.** Per-repo contribution rules parsed from CONTRIBUTING and the PR template, plus a preflight check for a draft PR.
 
-## The network effect, in three layers
+## Architecture: single-player IaC + opt-in commons
 
-1. **Local.** SQLite plus MCP on your own machine. Useful alone, and nothing leaves the machine.
-2. **Public commons (opt in).** `wavelength export-commons` writes a bundle with only public proof links and public playbooks. No names, no touches, no notes, no private imports. Others can `import-commons` it. Imported links are tagged and capped at low confidence, and are never re-exported.
-3. **Multiplayer.** Shared bundles let a group of people see the same verified identity links and playbooks, so each person starts with a bigger graph than they could build alone.
+1. **Single-player local stack.** SQLite (`wavelength.db`, mode `0600`) + Radial Atlas UI + MCP server + localhost HTTP API on your own machine. Nothing leaves the machine.
+2. **Public commons (opt in).** `wavelength export-commons` writes a zero-PII bundle containing only public proof links and public playbooks. Others can `import-commons` it; imported links are tagged, capped at low confidence, and never re-exported.
+3. **Multiplayer lives elsewhere.** Wavelength is intentionally single-player. When you are ready to collaborate live with people from your graph, briefing cards hand off to companion multiplayer apps such as [Ripple](https://github.com/kvnloo/ripple) and [Hermes Meetings](https://github.com/kvnloo/hermes-meetings).
 
 ## Do not rebuild the plumbing
 
-Wavelength stores and reasons about the graph. Fetching and bridging is left to tools that already do it well.
+Wavelength stores and reasons about the graph. Visualization, fetching and bridging are offloaded to tools that already do them well.
 
 | Job | Tool | How Wavelength uses it |
 |---|---|---|
+| Radial map & briefing UI | [Radial Atlas](https://github.com/kvnloo/radial-atlas) (`atlas/`) | Adapter pinned to `kvnloo/radial-atlas`, bundled via `bundle.mjs` |
 | Chat access (WhatsApp, Signal, X DMs and more) | Beeper Desktop API/MCP, mautrix bridges | Read-only chat lookup and `beeper://` draft handoff |
 | Feeds for sites with none | RSSHub, plain Atom/RSS | `ingest feed <url>` |
 | Identity links | granary, `rel=me` / IndieWeb | `ingest relme <url>` checks both directions |
 | Personal data archives | HPI, CSV exports | `ingest archive --format hpi`, `linkedin`, `jsonl`, `youtube-subs` |
 | Fuzzy duplicate people | Splink (optional extra `[resolve]`) | Candidate matching before you merge |
-| Browsing the database | Datasette | Point it at `wavelength.db` |
+| Browsing the database | Datasette | Point it at `wavelength.db` (or `deploy/docker-compose.yml --profile datasette`) |
 
 ## Quickstart
 
+One-command local setup with the Radial Atlas UI on `http://127.0.0.1:7742`:
+
+```bash
+./deploy/up.sh --demo
 ```
+
+Or use the CLI directly:
+
+```bash
 pip install wavelength-db
 export WAVELENGTH_OWNER=your-github-login     # optional
-wavelength init --demo                          # synthetic data to play with
+wavelength init --demo                        # synthetic data to play with
 wavelength who carol-ml
 wavelength path alice-dev carol-ml
+wavelength export-atlas --out atlas/data/atlas.json
 wavelength draft bob-builds --repo acme-labs/widget --pr 7 --title "Fix widget"
 ```
 
 Use your own data instead of the demo:
 
-```
+```bash
 wavelength init
 wavelength ingest github your-login --following --prs
 wavelength ingest relme https://your-site.example/
@@ -58,7 +69,7 @@ wavelength playbook acme-labs/widget --learn
 
 GitHub calls use `GITHUB_TOKEN` or `GH_TOKEN` if set, otherwise the `gh` CLI if it is installed.
 
-Other commands: `search`, `owed`, `pulse`, `stats`, `export-commons`, `import-commons`.
+Other commands: `search`, `owed`, `pulse`, `stats`, `export-atlas`, `export-commons`, `import-commons`. See [deploy/README.md](deploy/README.md) for Docker Compose, `launchd`, and `systemd` setup.
 
 Configuration:
 
@@ -77,12 +88,13 @@ Add it to any MCP client:
 
 Tools: `wavelength_who`, `wavelength_search`, `wavelength_path`, `wavelength_owed`, `wavelength_radar`, `wavelength_pulse`, `wavelength_playbook`, `wavelength_draft_dm_context`, `wavelength_add_proof`. The server speaks JSON-RPC 2.0 over stdio.
 
-## HTTP API
+## HTTP API & Radial Atlas Host
 
-`wavelength serve` listens on `127.0.0.1:7742`. It refuses other hosts and only sends CORS headers to localhost origins.
+`wavelength serve` listens on `127.0.0.1:7742`. It refuses other hosts and only sends CORS headers to localhost origins. Pass `--atlas-dir atlas/dist` to serve the bundled Radial Atlas UI alongside live `/api/v1/atlas` and `/data/atlas.json` from your SQLite graph.
 
 ```
 GET  /health
+GET  /api/v1/atlas?limit=500
 GET  /api/v1/who/{login}?platform=github
 GET  /api/v1/repo/{owner}/{name}/playbook
 GET  /api/v1/owed?limit=50
@@ -95,17 +107,17 @@ POST /api/v1/draft-dm      {"handle","platform","repo","pr_number","pr_title","c
 
 - Everything is stored locally. Wavelength makes network calls only when you run an `ingest` or `radar` command.
 - Message bodies are never stored. A touch is a channel, a direction, a kind and a summary capped at 280 characters.
-- Archive imports skip direct messages and drop email addresses.
+- Archive imports and Radial Atlas exports skip direct messages and redact email addresses and phone numbers.
 - Wavelength never sends a message. `draft` and `draft-dm` return text and links.
 - The commons export contains only identity links backed by a public proof, plus public playbooks and org lists.
-- The database is created with mode `0600`.
+- The database and exported atlas files are created with mode `0600`.
 - CI runs `scripts/zero_leak_check.py` (and `tests/test_zero_leak.py`) so personal handles, private paths and internal names cannot be committed.
 
 ## Development
 
-```
+```bash
 pip install -e ".[dev]"
-ruff check src tests
+ruff check src tests scripts
 pytest -v
 python scripts/zero_leak_check.py --history
 ```

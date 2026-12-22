@@ -1,18 +1,37 @@
-"""Localhost-only JSON API. Binds 127.0.0.1, checks Host and Origin, CORS for localhost only."""
+"""Localhost-only JSON API and optional static Radial Atlas host.
+
+Binds 127.0.0.1 / localhost / ::1 only, checks Host and Origin, CORS for localhost only.
+"""
 
 from __future__ import annotations
 
 import json
+import mimetypes
+import os
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import config, graph, playbooks, pulse, radar, service
+from . import atlas, config, graph, playbooks, pulse, radar, service
 from .db import connect, resolve_path, stats
 
 DEFAULT_PORT = 7742
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
 MAX_BODY = 64 * 1024
+
+MIME_OVERRIDES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+}
 
 
 def _hostname(netloc: str) -> str:
@@ -24,14 +43,43 @@ def _origin_ok(origin: str) -> bool:
     return p.scheme in {"http", "https"} and (p.hostname or "") in LOCAL_HOSTS | {"::1"}
 
 
-def _limit(qs: dict[str, list[str]], default: int) -> int:
+def _limit(qs: dict[str, list[str]], default: int, cap: int = 200) -> int:
     try:
-        return max(1, min(int(qs.get("limit", [default])[0]), 200))
+        return max(1, min(int(qs.get("limit", [default])[0]), cap))
     except ValueError:
         return default
 
 
-def make_handler(db_path: str | None):
+def _resolve_static(atlas_root: Path, url_path: str) -> tuple[int, Path | None]:
+    """Resolve a request path under atlas_root with strict traversal protection."""
+    decoded = unquote(url_path)
+    if "\x00" in decoded or "\\" in decoded:
+        return 403, None
+    rel = decoded.lstrip("/")
+    if not rel or rel.endswith("/"):
+        rel = f"{rel}index.html"
+    parts = Path(rel).parts
+    if any(part in {"..", "."} for part in parts):
+        return 403, None
+    candidate = (atlas_root / rel).resolve()
+    try:
+        candidate.relative_to(atlas_root)
+    except ValueError:
+        return 403, None
+    if candidate.is_dir():
+        candidate = (candidate / "index.html").resolve()
+        try:
+            candidate.relative_to(atlas_root)
+        except ValueError:
+            return 403, None
+    if not candidate.is_file():
+        return 404, None
+    return 200, candidate
+
+
+def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None = None):
+    atlas_root = Path(atlas_dir).resolve() if atlas_dir else None
+
     class Handler(BaseHTTPRequestHandler):
         server_version = f"wavelength/{config.VERSION}"
 
@@ -47,14 +95,31 @@ def make_handler(db_path: str | None):
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                 self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
-        def _send(self, status: int, payload: dict) -> None:
+        def _send(self, status: int, payload: dict, extra_headers: dict[str, str] | None = None) -> None:
             body = json.dumps(payload).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            for k, v in (extra_headers or {}).items():
+                self.send_header(k, v)
             self._cors()
             self.end_headers()
             self.wfile.write(body)
+
+        def _send_file(self, path: Path) -> None:
+            data = path.read_bytes()
+            ctype = (
+                MIME_OVERRIDES.get(path.suffix.lower())
+                or mimetypes.guess_type(path.name)[0]
+                or "application/octet-stream"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self._cors()
+            self.end_headers()
+            self.wfile.write(data)
 
         def _guard(self) -> bool:
             if _hostname(self.headers.get("Host", "")) not in LOCAL_HOSTS:
@@ -78,11 +143,28 @@ def make_handler(db_path: str | None):
                 return
             url = urlparse(self.path)
             qs = parse_qs(url.query)
+
+            is_api = url.path == "/health" or url.path.startswith("/api/v1/")
+            is_live_atlas = (
+                atlas_root is not None
+                and url.path == "/data/atlas.json"
+                and qs.get("static", ["0"])[0] != "1"
+            )
+
+            if not is_api and not is_live_atlas and atlas_root is not None:
+                code, target = _resolve_static(atlas_root, url.path)
+                if code == 200 and target is not None:
+                    return self._send_file(target)
+                return self._send(code, {"error": "forbidden path" if code == 403 else "not found"})
+
             try:
                 conn = connect(db_path)
             except FileNotFoundError as exc:
                 return self._send(503, {"error": str(exc)})
             try:
+                if is_live_atlas:
+                    payload = atlas.export_atlas(conn, _limit(qs, 500, cap=2500))
+                    return self._send(200, payload, {"Cache-Control": "no-store"})
                 self._send(*self._route_get(conn, url.path, qs))
             except Exception as exc:
                 self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
@@ -92,8 +174,16 @@ def make_handler(db_path: str | None):
         def _route_get(self, conn, path: str, qs: dict[str, list[str]]) -> tuple[int, dict]:
             if path == "/health":
                 s = stats(conn)
-                return 200, {"ok": True, "version": config.VERSION, "db_path": str(resolve_path(db_path)),
-                             "entities": s["entities"], "identities": s["identities"]}
+                return 200, {
+                    "ok": True,
+                    "version": config.VERSION,
+                    "db_path": str(resolve_path(db_path)),
+                    "entities": s["entities"],
+                    "identities": s["identities"],
+                    "atlas_enabled": atlas_root is not None,
+                }
+            if path == "/api/v1/atlas":
+                return 200, atlas.export_atlas(conn, _limit(qs, 500, cap=2500))
             m = re.fullmatch(r"/api/v1/who/([^/]+)", path)
             if m:
                 return 200, graph.who(conn, unquote(m.group(1)), qs.get("platform", ["github"])[0])
@@ -134,15 +224,25 @@ def make_handler(db_path: str | None):
     return Handler
 
 
-def make_server(db_path: str | None = None, port: int = DEFAULT_PORT, host: str = "127.0.0.1") -> ThreadingHTTPServer:
+def make_server(
+    db_path: str | None = None,
+    port: int = DEFAULT_PORT,
+    host: str = "127.0.0.1",
+    atlas_dir: str | os.PathLike[str] | None = None,
+) -> ThreadingHTTPServer:
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("Wavelength only binds to localhost")
-    return ThreadingHTTPServer((host, port), make_handler(db_path))
+    return ThreadingHTTPServer((host, port), make_handler(db_path, atlas_dir=atlas_dir))
 
 
-def serve(db_path: str | None = None, port: int = DEFAULT_PORT) -> None:
-    server = make_server(db_path, port)
-    print(f"wavelength listening on http://127.0.0.1:{server.server_address[1]}")
+def serve(
+    db_path: str | None = None,
+    port: int = DEFAULT_PORT,
+    atlas_dir: str | os.PathLike[str] | None = None,
+) -> None:
+    server = make_server(db_path, port, atlas_dir=atlas_dir)
+    suffix = " (with Radial Atlas UI)" if atlas_dir else ""
+    print(f"wavelength listening on http://127.0.0.1:{server.server_address[1]}{suffix}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

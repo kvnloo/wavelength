@@ -1,0 +1,32 @@
+# Single-player Wavelength (Nexus SQLite + Radial Atlas UI + optional Datasette).
+# Wavelength strictly binds 127.0.0.1 only (never exposed to the LAN/internet).
+# On Linux, host networking keeps the localhost bind reachable at http://127.0.0.1:7742.
+# On macOS/Windows, prefer `./deploy/up.sh` for native localhost execution.
+
+services:
+  wavelength:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    network_mode: host
+    environment:
+      WAVELENGTH_DATA_DIR: /var/lib/wavelength
+      WAVELENGTH_OWNER: ${WAVELENGTH_OWNER:-}
+      WAVELENGTH_DEMO: ${WAVELENGTH_DEMO:-1}
+      WAVELENGTH_PORT: ${WAVELENGTH_PORT:-7742}
+    volumes:
+      - wavelength-data:/var/lib/wavelength
+    restart: unless-stopped
+
+  datasette:
+    image: datasetteproject/datasette:0.65.1
+    profiles: ["datasette"]
+    command: ["datasette", "serve", "--host", "0.0.0.0", "--port", "8001", "--immutable", "/var/lib/wavelength/wavelength.db"]
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - wavelength-data:/var/lib/wavelength:ro
+    restart: unless-stopped
+
+volumes:
+  wavelength-data:

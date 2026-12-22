@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
-from . import __version__, commons, demo, graph, playbooks, pulse, radar, service
+from . import __version__, atlas, commons, demo, graph, playbooks, pulse, radar, service
 from .adapters import archives, feeds, relme
 from .adapters.github import GitHubClient
 from .adapters.github import ingest_following as gh_following
@@ -77,10 +79,14 @@ def _build() -> argparse.ArgumentParser:
     s.add_argument("--pr", type=int, default=None)
     s.add_argument("--title", default="")
     s.add_argument("--context", default="")
-    s = sub.add_parser("serve", help="localhost HTTP API")
+    s = sub.add_parser("serve", help="localhost HTTP API and optional Radial Atlas frontend")
     s.add_argument("--port", type=int, default=7742)
+    s.add_argument("--atlas-dir", default=None, help="bundled Radial Atlas directory to serve on localhost")
     sub.add_parser("mcp", help="MCP server on stdio")
     sub.add_parser("stats", help="row counts")
+    s = sub.add_parser("export-atlas", help="export Radial Atlas JSON (metadata only, mode 0600)")
+    s.add_argument("--out", default="-")
+    s.add_argument("--limit", type=int, default=500)
     s = sub.add_parser("export-commons", help="write a zero-PII public bundle")
     s.add_argument("--out", default="-")
     s = sub.add_parser("import-commons", help="merge a public bundle")
@@ -127,7 +133,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
     if cmd == "serve":
         from . import http_api
-        http_api.serve(args.db, args.port)
+        http_api.serve(args.db, args.port, atlas_dir=args.atlas_dir)
         return 0
     if not resolve_path(args.db).exists():
         print(f"no database at {resolve_path(args.db)}; run `wavelength init`", file=sys.stderr)
@@ -167,6 +173,18 @@ def _dispatch(args: argparse.Namespace) -> int:
                                          "pr_title": args.title, "context": args.context}))
         elif cmd == "stats":
             _out(stats(conn))
+        elif cmd == "export-atlas":
+            text = json.dumps(atlas.export_atlas(conn, args.limit), indent=2)
+            if args.out == "-":
+                print(text)
+            else:
+                out_path = Path(args.out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(text + "\n", encoding="utf-8")
+                try:
+                    os.chmod(out_path, 0o600)
+                except OSError:
+                    pass
         elif cmd == "export-commons":
             text = json.dumps(commons.export_commons(conn), indent=2)
             if args.out == "-":
