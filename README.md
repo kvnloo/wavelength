@@ -18,6 +18,26 @@ Python 3.10 or newer, no required Python runtime dependencies, AGPL-3.0-or-later
 
 ## Architecture: single-player IaC + opt-in commons
 
+Raw personal data and the graph are kept in separate places:
+
+```
+platform exports (Facebook, X, LinkedIn, ...)
+        |
+        v
+z0id: private local data vault. Raw files and message text stay here.
+        |
+        |  derived signals only: names, counts, dates
+        v
+Wavelength: the graph, reciprocity state and Radial Atlas
+```
+
+- **z0id owns the data.** Raw exports, full message text and anything used for personal training live in z0id, a separate private project on your own machine. Wavelength is not a place to archive them.
+- **Wavelength connects to it.** It works from derived signals, such as how many messages went each way and when the last one was. Message text does not cross over.
+- **The proof rule still applies.** Some exports, Facebook's included, identify people only by name. A name is not proof, so those people stay separate and a name match is only ever an unconfirmed suggestion.
+- **The connection is yours to run.** This package does not ship a z0id importer. Connect them with a local export step that writes the Radial Atlas JSON, or use `ingest archive` for the formats it supports. z0id is optional.
+
+The stack itself has three parts:
+
 1. **Single-player local stack.** SQLite (`wavelength.db`, mode `0600`) + Radial Atlas UI + MCP server + localhost HTTP API on your own machine. Nothing leaves the machine.
 2. **Public commons (opt in).** `wavelength export-commons` writes a zero-PII bundle containing only public proof links and public playbooks. Others can `import-commons` it; imported links are tagged, capped at low confidence, and never re-exported.
 3. **Multiplayer lives elsewhere.** Wavelength is intentionally single-player. When you are ready to collaborate live with people from your graph, briefing cards hand off to companion multiplayer apps such as [Ripple](https://github.com/kvnloo/ripple) and [Hermes Meetings](https://github.com/kvnloo/hermes-meetings).
@@ -106,6 +126,7 @@ POST /api/v1/draft-dm      {"handle","platform","repo","pr_number","pr_title","c
 ## Privacy
 
 - Everything is stored locally. Wavelength makes network calls only when you run an `ingest` or `radar` command.
+- Raw exports and message text belong in z0id, not here. See [Architecture](#architecture-single-player-iac--opt-in-commons).
 - Message bodies are never stored. A touch is a channel, a direction, a kind and a summary capped at 280 characters.
 - Archive imports and Radial Atlas exports skip direct messages and redact email addresses and phone numbers.
 - Wavelength never sends a message. `draft` and `draft-dm` return text and links.

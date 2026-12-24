@@ -6,6 +6,8 @@ Wavelength is a single-player local stack:
 - **Radial Atlas UI (`atlas/`)** — bundled from [`kvnloo/radial-atlas`](https://github.com/kvnloo/radial-atlas) without copying engine source into this repository.
 - **Localhost API + MCP (`127.0.0.1:7742`, stdio MCP)** — draft-only, never binds publicly, never sends messages.
 
+Raw platform exports and message text are not part of this stack. They belong in z0id, a separate private local vault, and Wavelength receives only derived signals (names, counts, dates). See [Architecture](../README.md#architecture-single-player-iac--opt-in-commons).
+
 Multiplayer rooms and shared live spaces are intentionally outside Wavelength; action links hand off to **Ripple** (`kvnloo/ripple`) and **Hermes Meetings** (`kvnloo/hermes-meetings`).
 
 ## Option 1: One-command native setup (macOS & Linux)
