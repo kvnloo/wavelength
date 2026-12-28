@@ -38,3 +38,27 @@ def test_scanner_supports_external_blocklist(tmp_path):
 def test_scanner_allows_clean_code():
     assert zl.scan_text("GET /users/{login}/following", "api") == []
     assert zl.scan_text("https://github.com/example/wavelength", "doc") == []
+
+
+def test_scanner_catches_tailscale_anthropic_and_telegram_leaks():
+    samples = [
+        "host = 100.64.12.34",
+        "peer = 100.127.255.1",
+        "url = https://box-01.tail1234.ts.net/api",
+        "key = sk-ant-" + "a" * 30,
+        "bot = 123456789:AA" + "B" * 33,
+    ]
+    for text in samples:
+        assert zl.scan_text(text, "sample"), text
+    # Non-CGNAT 100.x IPv4 should not false-positive
+    assert zl.scan_text("ip = 100.63.1.1", "sample") == []
+    assert zl.scan_text("ip = 100.128.1.1", "sample") == []
+
+
+def test_deploy_up_sh_handles_empty_db_args_under_bash_nounset():
+    import re
+    up_sh = (ROOT / "deploy" / "up.sh").read_text(encoding="utf-8")
+    # Every DB_ARGS expansion must be guarded with ${DB_ARGS[...]+...} for macOS Bash 3.2 set -u.
+    assert re.search(r'(?<!\+)"\$\{DB_ARGS\[@\]\}"', up_sh) is None
+    assert re.search(r'(?<!\+)\$\{DB_ARGS\[\*\]\}', up_sh) is None
+    assert '${DB_ARGS[@]+"${DB_ARGS[@]}"}' in up_sh

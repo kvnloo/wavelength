@@ -26,6 +26,10 @@ GENERIC_FORBIDDEN: dict[str, str] = {
     "slack-token": r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b",
     "aws-access-key": r"\bAKIA[0-9A-Z]{16}\b",
     "private-key-pem": r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----",
+    "tailscale-cgnat-ip": r"\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b",
+    "tailscale-magicdns": r"\b[a-z0-9-]+\.[a-z0-9-]+\.ts\.net\b",
+    "anthropic-key": r"\bsk-ant-[A-Za-z0-9_-]{20,}\b",
+    "telegram-bot-token": r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b",
 }
 
 

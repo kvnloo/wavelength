@@ -21,6 +21,8 @@ PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d[\d\s().-]{8,}\d)(?!\w)")
 SAFE_URL_RE = re.compile(r"^(?:https?://|/(?!/)|\.{1,2}/|#)", re.I)
 
 CREATOR_PLATFORMS = {"youtube", "bluesky", "mastodon"}
+PRIVATE_PLATFORMS = {"email", "phone", "sms"}
+REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
 RECIP_WARMTH: dict[str, float] = {
     "PUBLIC_RECIP": 92.0,
@@ -64,9 +66,30 @@ def _scrub(text: str, limit: int = 200) -> str:
     return clean[:limit]
 
 
+def _has_pii(text: str) -> bool:
+    s = str(text or "")
+    return bool(EMAIL_RE.search(s) or PHONE_RE.search(s))
+
+
+def _clean_repo(repo: str) -> str:
+    return _scrub(str(repo or "").strip(), 120)
+
+
 def _safe_url(url: str) -> str:
     u = str(url or "").strip()
-    return u if SAFE_URL_RE.match(u) else ""
+    if not SAFE_URL_RE.match(u) or EMAIL_RE.search(u):
+        return ""
+    return u
+
+
+def _repo_url(repo: str, stored_url: str = "") -> str:
+    safe_stored = _safe_url(stored_url)
+    if safe_stored:
+        return safe_stored
+    raw = str(repo or "").strip()
+    if not REPO_SLUG_RE.match(raw) or _has_pii(raw):
+        return ""
+    return f"https://github.com/{quote(raw, safe='/')}"
 
 
 def _iso_date(ts: str | None) -> str:
@@ -79,6 +102,8 @@ def _iso_date(ts: str | None) -> str:
 def _platform_url(platform: str, handle: str, stored_url: str = "") -> str:
     if _safe_url(stored_url):
         return stored_url.strip()
+    if _has_pii(handle):
+        return ""
     h = quote(handle.lstrip("@"), safe="/_-.")
     if platform == "github":
         return f"https://github.com/{h}"
@@ -97,7 +122,7 @@ def _platform_url(platform: str, handle: str, stored_url: str = "") -> str:
 
 def _handoff_links(topic: str) -> list[dict[str, str]]:
     """Single-player handoff links to multiplayer companion apps (Ripple & Hermes Meetings)."""
-    q = quote(topic, safe="")
+    q = quote(_scrub(topic, 120), safe="")
     return [
         {
             "kind": "handoff",
@@ -205,6 +230,7 @@ def export_atlas(conn: sqlite3.Connection, limit: int = 500) -> dict[str, Any]:
         entity_item_id[eid] = f"{prefix}:{eid}"
 
     items: list[dict[str, Any]] = []
+    recip_by_eid: dict[int, dict[str, Any]] = {}
 
     # 1. People and Creators
     for e in entities:
@@ -214,8 +240,9 @@ def export_atlas(conn: sqlite3.Connection, limit: int = 500) -> dict[str, Any]:
         grp = entity_group[eid]
         item_id = entity_item_id[eid]
         idents = identities_by_eid.get(eid, [])
-        plats = sorted({i["platform"].lower() for i in idents if i["platform"].lower() != "email"})
+        plats = sorted({i["platform"].lower() for i in idents if i["platform"].lower() not in PRIVATE_PLATFORMS})
         recip = graph.check_reciprocity(conn, eid)
+        recip_by_eid[eid] = recip
         state = recip["state"]
         target_row = targets_by_eid.get(eid, {})
         gh_handles = [i["handle"].lower() for i in idents if i["platform"].lower() == "github"]
@@ -253,20 +280,24 @@ def export_atlas(conn: sqlite3.Connection, limit: int = 500) -> dict[str, Any]:
                 if isinstance(r, str) and r.strip():
                     active_repos.add(r.strip())
         for r in sorted(active_repos):
-            related.append(f"repo:{r}")
+            r_clean = _clean_repo(r)
+            if r_clean:
+                related.append(f"repo:{r_clean}")
 
         links: list[dict[str, str]] = []
         for i in idents:
             p = i["platform"].lower()
-            if p == "email":
+            if p in PRIVATE_PLATFORMS:
                 continue
+            handle_clean = _scrub(i["handle"], 80)
+            proof_clean = _scrub(i["proof"], 120)
             href = _platform_url(p, i["handle"], i.get("url", ""))
             if href:
                 links.append({
                     "kind": "profile" if len(links) == 0 else "platform",
-                    "label": f"{PLATFORM_LABELS.get(p, p.title())} @{i['handle']}",
+                    "label": f"{PLATFORM_LABELS.get(p, p.title())} @{handle_clean}",
                     "href": href,
-                    "note": f"proof: {i['proof']} ({round(float(i['confidence']) * 100)}%)",
+                    "note": f"proof: {proof_clean} ({round(float(i['confidence']) * 100)}%)",
                 })
         if not links and _safe_url(e["url"]):
             links.append({"kind": "profile", "label": "Profile", "href": _safe_url(e["url"])})
@@ -275,13 +306,15 @@ def export_atlas(conn: sqlite3.Connection, limit: int = 500) -> dict[str, Any]:
         evidence: list[dict[str, Any]] = []
         for i in idents:
             p = i["platform"].lower()
-            if p == "email":
+            if p in PRIVATE_PLATFORMS:
                 continue
+            handle_clean = _scrub(i["handle"], 80)
+            proof_clean = _scrub(i["proof"], 120)
             evidence.append({
                 "tag": "Proof",
                 "tone": "#63c78a",
-                "title": f"{PLATFORM_LABELS.get(p, p)} @{i['handle']}",
-                "meta": f"{i['proof']} · {round(float(i['confidence']) * 100)}% confidence",
+                "title": f"{PLATFORM_LABELS.get(p, p)} @{handle_clean}",
+                "meta": f"{proof_clean} · {round(float(i['confidence']) * 100)}% confidence",
                 "href": _platform_url(p, i["handle"], i.get("url", "")),
                 "src": _iso_date(i.get("verified_at")),
             })
@@ -290,7 +323,7 @@ def export_atlas(conn: sqlite3.Connection, limit: int = 500) -> dict[str, Any]:
                 "tag": "Inbound" if t_row["direction"] == "in" else "Outbound",
                 "tone": "#d7b986" if t_row["direction"] == "in" else "#5fd3dc",
                 "title": _scrub(t_row["summary"] or f"{t_row['kind']} on {t_row['channel']}", 160),
-                "meta": f"{t_row['channel']} · {t_row['kind']}",
+                "meta": _scrub(f"{t_row['channel']} · {t_row['kind']}", 120),
                 "href": _safe_url(t_row.get("url", "")),
                 "src": _iso_date(t_row.get("occurred_at")),
             })
@@ -377,13 +410,20 @@ def export_atlas(conn: sqlite3.Connection, limit: int = 500) -> dict[str, Any]:
         if row.get("repo"):
             all_repos.add(row["repo"].strip())
 
+    seen_repo_ids: set[str] = set()
     for repo_name in sorted(all_repos):
         if not repo_name:
             continue
+        repo_clean = _clean_repo(repo_name)
+        repo_item_id = f"repo:{repo_clean}"
+        if not repo_clean or repo_item_id in seen_repo_ids:
+            continue
+        seen_repo_ids.add(repo_item_id)
         intel = repo_intel.get(repo_name, {})
         pb = repo_playbooks.get(repo_name, {})
         rad = repo_radar.get(repo_name, {})
-        org = rad.get("org") or (repo_name.split("/", 1)[0] if "/" in repo_name else "local")
+        raw_org = rad.get("org") or (repo_name.split("/", 1)[0] if "/" in repo_name else "local")
+        org = _scrub(raw_org, 80) or "local"
         act_count = repo_activity_count.get(repo_name, 0)
         reviewers = [str(x).lower() for x in _parse_json_list(pb.get("reviewers_json")) if isinstance(x, str)]
         linked_handles = set(handles_by_repo.get(repo_name, set())) | set(reviewers)
@@ -409,23 +449,24 @@ def export_atlas(conn: sqlite3.Connection, limit: int = 500) -> dict[str, Any]:
         priority = round(min(100.0, warmth * 0.5 + velocity * 0.5), 1)
 
         related = [entity_item_id[eid] for eid in sorted(linked_eids) if eid in entity_item_id]
-        repo_url = _safe_url(rad.get("url") or f"https://github.com/{repo_name}")
+        repo_url = _repo_url(repo_name, rad.get("url", ""))
         links = []
         if repo_url:
             links.append({"kind": "repo", "label": "Open repository", "href": repo_url})
         if _safe_url(pb.get("source_url", "")):
             links.append({"kind": "doc", "label": "CONTRIBUTING playbook", "href": _safe_url(pb["source_url"])})
-        links.extend(_handoff_links(repo_name))
+        links.extend(_handoff_links(repo_clean))
 
         evidence = []
         if pb:
             rules = _parse_json_list(pb.get("rules_json"))
             max_prs = pb.get("max_open_prs")
             max_label = str(max_prs) if max_prs is not None else "unspecified"
+            branch_clean = _scrub(pb.get("default_branch", "main"), 60)
             evidence.append({
                 "tag": "Playbook",
                 "tone": "#5fd3dc",
-                "title": f"Default branch {pb.get('default_branch', 'main')} · max open PRs: {max_label}",
+                "title": f"Default branch {branch_clean} · max open PRs: {max_label}",
                 "meta": f"{len(rules)} rules · {len(reviewers)} reviewers",
                 "href": _safe_url(pb.get("source_url", "")),
                 "src": _iso_date(pb.get("updated_at")),
@@ -444,15 +485,15 @@ def export_atlas(conn: sqlite3.Connection, limit: int = 500) -> dict[str, Any]:
                 "tag": "Activity",
                 "tone": "#63c78a",
                 "title": f"{act_count} recorded events across {len(linked_handles)} contributor(s)",
-                "meta": ", ".join(sorted(linked_handles)[:6]),
+                "meta": _scrub(", ".join(sorted(linked_handles)[:6]), 160),
                 "src": repo_last_seen.get(repo_name, today),
             })
 
         desc = _scrub(intel.get("description") or rad.get("description") or f"Repository in {org}", 180)
         next_action = (
-            f"Run `wavelength playbook {repo_name} --preflight-title ...` before opening a PR."
+            f"Run `wavelength playbook {repo_clean} --preflight-title ...` before opening a PR."
             if pb
-            else f"Learn playbook via `wavelength playbook {repo_name} --learn`."
+            else f"Learn playbook via `wavelength playbook {repo_clean} --learn`."
         )
         candidates = [
             _iso_date(intel.get("updated_at")) if intel.get("updated_at") else "",
@@ -463,8 +504,8 @@ def export_atlas(conn: sqlite3.Connection, limit: int = 500) -> dict[str, Any]:
         last_ts = max((c for c in candidates if c), default=today)
 
         items.append({
-            "id": f"repo:{repo_name}",
-            "name": repo_name,
+            "id": repo_item_id,
+            "name": repo_clean,
             "sub": desc,
             "path": [["repos", "Repos"], [sub_id, sub_name], [_slug(org), org]],
             "m": {"warmth": warmth, "velocity": velocity, "degree": len(linked_eids), "priority": priority},
@@ -484,20 +525,21 @@ def export_atlas(conn: sqlite3.Connection, limit: int = 500) -> dict[str, Any]:
 
     # 3. Opportunities (owed threads, open goals, warm outreach)
     for row in owed_rows:
-        repo = row.get("repo") or "Direct"
+        raw_repo = (row.get("repo") or "").strip()
+        repo = _clean_repo(raw_repo) if raw_repo else "Direct"
         eid = row.get("entity_id")
         related = []
         if eid in entity_item_id:
             related.append(entity_item_id[eid])
-        if row.get("repo"):
-            related.append(f"repo:{row['repo']}")
+        if raw_repo and repo:
+            related.append(f"repo:{repo}")
         t_url = _safe_url(row.get("thread_url", ""))
         links = []
         if t_url:
             links.append({"kind": "thread", "label": "Open owed thread", "href": t_url})
-        links.extend(_handoff_links(f"{row['who']} {repo}"))
-        note = _scrub(row.get("note") or "Reply owed on thread", 180)
         who_clean = _scrub(row["who"], 60)
+        links.extend(_handoff_links(f"{who_clean} {repo}"))
+        note = _scrub(row.get("note") or "Reply owed on thread", 180)
         items.append({
             "id": f"opp:owed:{row['id']}",
             "name": f"Reply to {who_clean}",
@@ -526,16 +568,19 @@ def export_atlas(conn: sqlite3.Connection, limit: int = 500) -> dict[str, Any]:
         })
 
     for row in goal_rows:
-        repo = row.get("repo") or "Roadmap"
+        raw_repo = (row.get("repo") or "").strip()
+        repo = _clean_repo(raw_repo) if raw_repo else "Roadmap"
         related = []
-        if row.get("repo"):
-            related.append(f"repo:{row['repo']}")
+        if raw_repo and repo:
+            related.append(f"repo:{repo}")
         h = (row.get("handle") or "").lower()
         if h in eid_by_gh and eid_by_gh[h] in entity_item_id:
             related.append(entity_item_id[eid_by_gh[h]])
         links = []
-        if row.get("repo"):
-            links.append({"kind": "repo", "label": f"Open {row['repo']}", "href": f"https://github.com/{row['repo']}"})
+        if raw_repo:
+            g_repo_url = _repo_url(raw_repo)
+            if g_repo_url:
+                links.append({"kind": "repo", "label": f"Open {repo}", "href": g_repo_url})
         links.extend(_handoff_links(row["title"]))
         title_clean = _scrub(row["title"], 80)
         items.append({
@@ -568,14 +613,16 @@ def export_atlas(conn: sqlite3.Connection, limit: int = 500) -> dict[str, Any]:
         eid = e["id"]
         if eid not in entity_item_id:
             continue
-        recip = graph.check_reciprocity(conn, eid)
+        recip = recip_by_eid[eid]
         if not recip["can_dm"]:
             continue
         idents = identities_by_eid.get(eid, [])
         gh = next((i["handle"] for i in idents if i["platform"] == "github"), "")
-        target_repo = next(iter(sorted(repos_by_handle.get(gh.lower(), set()))), "Direct") if gh else "Direct"
+        gh_clean = _scrub(gh, 80)
+        raw_target_repo = next(iter(sorted(repos_by_handle.get(gh.lower(), set()))), "") if gh else ""
+        target_repo = _clean_repo(raw_target_repo) if raw_target_repo else "Direct"
         related = [entity_item_id[eid]]
-        if target_repo != "Direct":
+        if raw_target_repo and target_repo:
             related.append(f"repo:{target_repo}")
         name_clean = _scrub(e["name"], 60)
         state_pretty = recip["state"].replace("_", " ").title()
@@ -593,9 +640,13 @@ def export_atlas(conn: sqlite3.Connection, limit: int = 500) -> dict[str, Any]:
             "kind": "opportunity",
             "state": recip["state"],
             "can_dm": True,
-            "platforms": sorted({i["platform"].lower() for i in idents if i["platform"].lower() != "email"}),
+            "platforms": sorted({
+                i["platform"].lower()
+                for i in idents
+                if i["platform"].lower() not in PRIVATE_PLATFORMS
+            }),
             "proof_count": len(idents),
-            "next_action": f"Draft a concise note via `wavelength draft {gh or name_clean}` (draft-only).",
+            "next_action": f"Draft a concise note via `wavelength draft {gh_clean or name_clean}` (draft-only).",
             "related": related,
             "links": _handoff_links(name_clean),
             "evidence": [{
