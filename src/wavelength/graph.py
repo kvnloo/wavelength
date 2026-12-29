@@ -85,14 +85,22 @@ def merge_entities(conn: sqlite3.Connection, keep: int, drop: int) -> None:
         conn.execute("DELETE FROM graph_edges WHERE src_id=? OR dst_id=? OR src_id=dst_id", (drop, drop))
         conn.execute("UPDATE touches SET entity_id=? WHERE entity_id=?", (keep, drop))
         conn.execute("UPDATE owed_queue SET entity_id=? WHERE entity_id=?", (keep, drop))
-        dropped = conn.execute("SELECT state FROM targets WHERE entity_id=?", (drop,)).fetchone()
-        if dropped:
-            kept = conn.execute("SELECT state FROM targets WHERE entity_id=?", (keep,)).fetchone()
-            if not kept:
-                conn.execute("UPDATE targets SET entity_id=? WHERE entity_id=?", (keep, drop))
-            elif dropped["state"] == "DO_NOT_CONTACT":
-                conn.execute("UPDATE targets SET state='DO_NOT_CONTACT', state_changed_at=?"
-                             " WHERE entity_id=?", (utcnow(), keep))
+        # A pending reply still has a full cooldown ahead of it. Move the winning
+        # row intact using a content-defined total order (never mutable entity_id)
+        # so multi-way merges are associative and preserve stop reasons over blanks.
+        target = conn.execute(
+            "SELECT entity_id FROM targets WHERE entity_id IN (?, ?) ORDER BY CASE state"
+            " WHEN 'DO_NOT_CONTACT' THEN 0 WHEN 'AWAITING_RECIP' THEN 1 WHEN 'COOLDOWN_30D' THEN 2"
+            " WHEN 'VALUE_SHIPPED' THEN 3 WHEN 'UNTOUCHED' THEN 4 ELSE 5 END, state DESC,"
+            " cooldown_until DESC, state_changed_at DESC,"
+            " CASE WHEN trim(note) = '' THEN 1 ELSE 0 END, note ASC,"
+            " CASE WHEN entity_id = ? THEN 0 ELSE 1 END LIMIT 1",
+            (keep, drop, keep)).fetchone()
+        if target and target["entity_id"] == drop:
+            conn.execute("DELETE FROM targets WHERE entity_id=?", (keep,))
+            conn.execute("UPDATE targets SET entity_id=? WHERE entity_id=?", (keep, drop))
+        elif target:
+            conn.execute("DELETE FROM targets WHERE entity_id=?", (drop,))
         conn.execute("DELETE FROM entities WHERE id=?", (drop,))
         _refresh_aliases(conn, keep)
 
@@ -228,7 +236,7 @@ def find_warm_paths(conn: sqlite3.Connection, src_id: int, dst_id: int, max_hops
     if src_id == dst_id:
         return []
     dist = {src_id: 0}
-    parents: dict[int, list[tuple[int, str, str]]] = {src_id: []}
+    parents: dict[int, list[tuple[int, str, str, bool]]] = {src_id: []}
     frontier = [src_id]
     for depth in range(1, max_hops + 1):
         nxt: list[int] = []
@@ -236,14 +244,15 @@ def find_warm_paths(conn: sqlite3.Connection, src_id: int, dst_id: int, max_hops
             rows = conn.execute("SELECT src_id, dst_id, kind, evidence_url FROM graph_edges"
                                 " WHERE src_id=? OR dst_id=?", (node, node)).fetchall()
             for r in rows:
-                other = r["dst_id"] if r["src_id"] == node else r["src_id"]
+                forward = r["src_id"] == node
+                other = r["dst_id"] if forward else r["src_id"]
                 if other in dist and dist[other] < depth:
                     continue
                 if other not in dist:
                     dist[other] = depth
                     parents[other] = []
                     nxt.append(other)
-                parents[other].append((node, r["kind"], r["evidence_url"]))
+                parents[other].append((node, r["kind"], r["evidence_url"], forward))
         if dst_id in dist:
             break
         frontier = nxt
@@ -254,9 +263,9 @@ def find_warm_paths(conn: sqlite3.Connection, src_id: int, dst_id: int, max_hops
         if node == src_id:
             yield []
             return
-        for parent, kind, ev in parents[node]:
+        for parent, kind, ev, forward in parents[node]:
             for head in walk(parent):
-                yield [*head, (parent, node, kind, ev)]
+                yield [*head, (parent, node, kind, ev, forward)]
 
     paths = []
     names: dict[int, str] = {}
@@ -270,8 +279,9 @@ def find_warm_paths(conn: sqlite3.Connection, src_id: int, dst_id: int, max_hops
     for steps in islice(walk(dst_id), limit):
         chain = [steps[0][0]] + [s[1] for s in steps]
         summary = name(chain[0])
-        for (_, b, kind, _ev) in steps:
-            summary += f" -[{kind}]-> {name(b)}"
+        for _, b, kind, _ev, forward in steps:
+            arrow = f"-[{kind}]->" if forward else f"<-[{kind}]-"
+            summary += f" {arrow} {name(b)}"
         paths.append({
             "hops": len(steps),
             "via": [name(e) for e in chain[1:-1]],
@@ -302,18 +312,14 @@ def set_state(conn: sqlite3.Connection, entity_id: int, state: str, note: str = 
 
 def check_reciprocity(conn: sqlite3.Connection, entity_id: int) -> dict[str, Any]:
     """Can you DM this person yet? Enforces cooldowns, opt-outs and value-first."""
-    try:
-        t = _target(conn, entity_id)
-        conn.commit()
-    except sqlite3.OperationalError:  # read-only connection
-        t = conn.execute("SELECT * FROM targets WHERE entity_id=?", (entity_id,)).fetchone()
-        if t is None:
-            return _recip("UNTOUCHED", False, "value-first: ship a PR, review or public reply before a DM")
+    t = conn.execute("SELECT * FROM targets WHERE entity_id=?", (entity_id,)).fetchone()
+    if t is None:
+        return _recip("UNTOUCHED", False, "value-first: ship a PR, review or public reply before a DM")
     state = t["state"]
     if state == "AWAITING_RECIP" and _days_since(t["state_changed_at"]) > AWAITING_TIMEOUT_DAYS:
         try:
             set_state(conn, entity_id, "COOLDOWN_30D", "no reply; auto cooldown")
-            t = _target(conn, entity_id)
+            t = conn.execute("SELECT * FROM targets WHERE entity_id=?", (entity_id,)).fetchone()
             state = t["state"]
         except sqlite3.OperationalError:
             pass
