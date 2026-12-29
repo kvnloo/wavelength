@@ -225,6 +225,7 @@ def sync_from_z0id(
         repo_canonical: dict[str, str] = {}
         repo_topics_map: dict[str, list[str]] = {}
         synced_policy_repos: set[str] = set()
+        nexus_desc_repos: set[str] = set()
         for r in conn.execute("SELECT repo, topics_json FROM repo_intel").fetchall():
             rk = str(r[0]).lower()
             repo_canonical[rk] = str(r[0])
@@ -599,6 +600,8 @@ def sync_from_z0id(
                     desc_clean, d_ch = sanitize_public_text(str(row["descr"] or ""), max_len=240)
                     if d_ch:
                         counters["redacted_fields"] += 1
+                    if desc_clean:
+                        nexus_desc_repos.add(rk)
                     tier_clean, _ = sanitize_public_text(str(row["policy_tier"] or ""), max_len=40)
                     merged_topics, best_tier = _merge_repo_policy_topics(
                         repo_topics_map.get(rk, []), tier_clean
@@ -865,6 +868,11 @@ def sync_from_z0id(
                                 repo_topics_map[rk] = merged_topics
                                 if best_tier and best_tier != "UNAUDITED":
                                     synced_policy_repos.add(rk)
+                                desc_update_expr = (
+                                    "COALESCE(NULLIF(repo_intel.description, ''), excluded.description)"
+                                    if rk in nexus_desc_repos
+                                    else "COALESCE(NULLIF(excluded.description, ''), repo_intel.description)"
+                                )
                                 conn.execute(
                                     "INSERT INTO repo_intel"
                                     "(repo, stars, language, description, topics_json, updated_at) "
@@ -872,7 +880,7 @@ def sync_from_z0id(
                                     "ON CONFLICT(repo) DO UPDATE SET "
                                     "stars=MAX(repo_intel.stars, excluded.stars), "
                                     "language=COALESCE(NULLIF(excluded.language, ''), repo_intel.language), "
-                                    "description=COALESCE(NULLIF(repo_intel.description, ''), excluded.description), "
+                                    f"description={desc_update_expr}, "
                                     "topics_json=excluded.topics_json, "
                                     "updated_at=excluded.updated_at",
                                     (

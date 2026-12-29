@@ -15,9 +15,9 @@ from urllib.parse import quote
 
 from . import graph
 from .db import utcnow
+from .policy import _EMAIL_RE as EMAIL_RE
+from .policy import _PHONE_RE as PHONE_RE
 
-EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d[\d\s().-]{8,}\d)(?!\w)")
 SAFE_URL_RE = re.compile(r"^(?:https?://|/(?!/)|\.{1,2}/|#)", re.I)
 
 CREATOR_PLATFORMS = {"youtube", "bluesky", "mastodon"}
@@ -29,7 +29,7 @@ def _is_public_ident(ident: Any) -> bool:
         str(ident["platform"]).lower() not in PRIVATE_PLATFORMS
         and not DANGEROUS_URI_RE.search(str(ident["handle"] or ""))
     )
-PRIVATE_PLATFORMS = {"email", "phone", "sms"}
+PRIVATE_PLATFORMS = {"email", "phone", "sms", "imessage", "whatsapp", "signal", "telegram_phone"}
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
 RECIP_WARMTH: dict[str, float] = {

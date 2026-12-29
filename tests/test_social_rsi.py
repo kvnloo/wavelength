@@ -57,8 +57,8 @@ def test_project_pauses_three_way_merge_is_order_independent(tmp_path):
         ids = [graph.upsert_entity(c, f"Alias {i}") for i in (1, 2, 3)]
         graph.pause_project(c, ids[1], "twin-demo", reason="note-b")
         graph.pause_project(c, ids[2], "twin-demo", reason="note-a")
-        c.execute("UPDATE project_pauses SET paused_at='2026-12-01T00:00:00Z'")
         graph.pause_project(c, ids[2], "second-tag", reason="keep-both")
+        c.execute("UPDATE project_pauses SET paused_at='2026-12-01T00:00:00Z'")
         c.commit()
         for keep_i, drop_i in order:
             graph.merge_entities(c, ids[keep_i - 1], ids[drop_i - 1])
@@ -776,3 +776,191 @@ def test_soft_imperative_infinitive_passive_and_llm_bans_with_guards():
     for txt in must_allow:
         res = policy.check_license_rider(txt)
         assert res["ok"] and not res["blocked"], f"False positive for: {txt!r}, got {res}"
+
+
+def test_v6_formatting_markdown_plain_english_and_audit_note_guards():
+    """Wrapped lines, Markdown emphasis, colon list lead-ins, plain bans, and audit-note guards."""
+    must_block = [
+        "We do **not** accept AI-generated pull requests.",
+        "We do *not* accept AI-generated pull requests.",
+        "We do _not_ accept `AI-generated` [pull requests](https://example.com).",
+        "We do <strong>not</strong> accept AI-generated pull requests.",
+        "We do not accept pull requests that were written with the help of\nAI tools such as ChatGPT or Copilot.",
+        "We do **not\naccept** AI-generated pull requests.",
+        "We do not accept:\n- spam\n- **AI-generated** pull requests",
+        "AI use is forbidden.",
+        "Use of AI is prohibited.",
+        "Using AI is forbidden.",
+        "Using ChatGPT is not allowed.",
+        "Please do not use AI here.",
+        "This is an AI-free project.",
+        "This repo is strictly AI-free.",
+        "Don't send us ChatGPT output.",
+        "AI-generated contributions are not something we accept.",
+        "We will not be accepting LLM pull requests.",
+        "We have zero interest in accepting AI patches.",
+        "PRs must be written by a human, not an LLM.",
+        "Write your code by hand, not with ChatGPT.",
+        "We only accept human-written PRs.",
+        "AI Policy: No LLMs.",
+        "No bots or AI agents allowed.",
+        "No AI-generated PRs or AI Co-Authored-By trailers.",
+        "No exceptions to our AI ban.",
+        "The ban on LLM contributions has not been lifted.",
+        "Do not submit AI-generated code, even if you understand every line.",
+        "AI is forbidden.",
+        "We prohibit AI.",
+        "Zero tolerance for AI.",
+        "Zero-tolerance AI policy.",
+        "Keep AI out of this repo.",
+        "Autonomous agents are banned.",
+    ]
+    for txt in must_block:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "AI_BAN", f"Expected AI_BAN for: {txt!r}, got {res}"
+
+    # Wrapped/bolded exclusionary license rider must also block as LICENSE_RIDER
+    rider = "Employees of **OpenAI** are\nprohibited from contributing to this repository."
+    rres = policy.check_license_rider(rider)
+    assert rres["blocked"] and rres["kind"] == "LICENSE_RIDER", rres
+
+    must_allow = [
+        "MIT, no CLA/AI ban",
+        "Apache-2.0, Rust, 0 CLA/DCO/AI ban, 9 external fork merges",
+        "AGENTS.md present, zero CLA/AI ban; base master",
+        "0 CLA; no CONTRIBUTING/AI ban",
+        "The ban on LLM contributions has been lifted.",
+        "Our restriction against AI-assisted PRs is no longer in effect.",
+        "There is no rule against using LLMs for contributions.",
+        "Please do not submit AI-generated code that you do not understand.",
+        "Do not open AI PRs you haven't tested.",
+        "Don't send LLM code that hasn't been reviewed.",
+        "It is not an AI contribution ban.",
+        "We are not an AI-free project.",
+        "No specific contributor template or AI restriction found.",
+        "No express rule for AI assistance found.",
+        "No explicit AI disclosure rule found.",
+        "No prescribed commit style or AI rule found.",
+        "No specific commit or AI mandate found.",
+        "This tool never sends your code to ChatGPT.",
+        "We avoid using AI in our runtime.",
+        "CI rejects AI attribution trailers in commit messages.",
+        "No AI Co-Authored-By commit trailers; CLA required.",
+        "NEVER leave an AI co-author trailer (Co-authored-by AI / Generated-by) in commit messages.",
+        "Please do not include Co-Authored-By: Claude trailers in commits.",
+        "NEVER disclose generic 'Gemini' or 'Muse Wonder' as code author (must name 'Gemini 4 Neon').",
+        (
+            "Ships AGENTS.md/CLAUDE.md/cursorrules/copilot-instructions "
+            "[ai_researchers_2026_12] New submissions auto-close."
+        ),
+        "Unlike other projects, we do not ban AI contributions.",
+        "We reject AI hype and focus on solid engineering.",
+    ]
+    for txt in must_allow:
+        res = policy.check_license_rider(txt)
+        assert res["ok"] and not res["blocked"], f"False positive for: {txt!r}, got {res}"
+
+
+def test_v6_audited_open_tier_precedence_and_phone_regex_precision(tmp_path):
+    """Audited open tiers win over free-text notes; STRICT_DISCLOSURE & playbooks still block; dates/IDs stay intact."""
+    # Phone regex preserves ISO dates, arXiv IDs, and numeric repo slugs while redacting real phones
+    assert policy.sanitize_public_text("Verified 2026-12-16: 1173591564/memory-manage arXiv 2601.12345")[0] == (
+        "Verified 2026-12-16: 1173591564/memory-manage arXiv 2601.12345"
+    )
+    for phone in ("555-222-3333", "(415) 555-0199", "+1-415-555-0199", "+44 20 7946 0958", "+14155550199"):
+        cleaned, changed = policy.sanitize_public_text(f"Call {phone} now")
+        assert changed and "[redacted]" in cleaned and phone not in cleaned, f"Missed phone {phone!r} -> {cleaned!r}"
+
+    wdb = tmp_path / "w_tier.db"
+    db.init_db(wdb)
+    conn = db.connect(wdb)
+    try:
+        ins_repo = (
+            "INSERT INTO repo_intel"
+            "(repo, stars, language, description, topics_json, updated_at) "
+            "VALUES (?,?,?,?,?,?)"
+        )
+        ts = "2026-12-29T00:00:00Z"
+        conn.execute(
+            ins_repo,
+            (
+                "acme/audited-open",
+                100,
+                "Rust",
+                "Legacy note mentions no AI PRs previously",
+                '["policy:OPEN_STANDARD"]',
+                ts,
+            ),
+        )
+        conn.execute(
+            ins_repo,
+            (
+                "acme/ai-native",
+                100,
+                "Python",
+                "Legacy note mentions no AI PRs previously",
+                '["policy:AI_NATIVE_OPEN"]',
+                ts,
+            ),
+        )
+        conn.execute(
+            ins_repo,
+            (
+                "acme/strict-ban",
+                100,
+                "Python",
+                "Human-only publication. Prohibits autonomous contributions.",
+                '["policy:STRICT_DISCLOSURE"]',
+                ts,
+            ),
+        )
+        conn.execute(
+            ins_repo,
+            (
+                "acme/unaudited-ban",
+                100,
+                "Rust",
+                "HARD BAN: explicitly bans LLM commits.",
+                '["policy:UNAUDITED"]',
+                ts,
+            ),
+        )
+        conn.execute(
+            ins_repo,
+            (
+                "acme/cooldown-with-ai-ban",
+                100,
+                "Rust",
+                "Verified: CONTRIBUTING.md contains no-AI policy",
+                '["policy:COOLDOWN"]',
+                ts,
+            ),
+        )
+        conn.execute(
+            ins_repo,
+            (
+                "acme/open-with-pb-ban",
+                100,
+                "Go",
+                "MIT, no CLA/AI ban",
+                '["policy:OPEN_STANDARD"]',
+                ts,
+            ),
+        )
+        conn.execute(
+            "INSERT INTO repo_playbooks"
+            "(repo, max_open_prs, default_branch, rules_json, bans_json, "
+            "reviewers_json, sections_json, source_url, updated_at) "
+            "VALUES (?,1,'main','[]',?,'[]','[]','https://github.com/acme/open-with-pb-ban',?)",
+            ("acme/open-with-pb-ban", '["No AI-generated pull requests."]', ts),
+        )
+        conn.commit()
+
+        assert not policy.check_repo_policy(conn, "acme/audited-open")["blocked"]
+        assert not policy.check_repo_policy(conn, "acme/ai-native")["blocked"]
+        assert policy.check_repo_policy(conn, "acme/strict-ban")["kind"] == "AI_BAN"
+        assert policy.check_repo_policy(conn, "acme/unaudited-ban")["kind"] == "AI_BAN"
+        assert policy.check_repo_policy(conn, "acme/cooldown-with-ai-ban")["kind"] == "AI_BAN"
+        assert policy.check_repo_policy(conn, "acme/open-with-pb-ban")["kind"] == "AI_BAN"
+    finally:
+        conn.close()
