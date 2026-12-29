@@ -280,20 +280,21 @@ _POLICY_LIFT_VERBS = (
     r"relaxed|overturned|sunset(?:ted)?|eliminated|abolished)"
 )
 _POLICY_LIFT_NOUNS = r"(?:ban|policy|restriction|rule|prohibition|moratorium|freeze)"
-_POLICY_PREP_OBJ = r"(?:\s+(?:on|against|for|regarding|concerning|around|about)(?:\s+[a-z0-9/'._-]+){1,6})?"
+_POLICY_PREP_OBJ = r"(?:\s+(?:on|against|for|regarding|concerning|around|about)(?:\s+[a-z0-9/'._-]+){1,10})?"
+_POLICY_LIFT_ADV = r"(?:(?!not\b|never\b|no\b)[a-z]+\s+){0,2}"
 _POLICY_LIFTED_RE = re.compile(
     r"\b(?:"
-    rf"{_POLICY_LIFT_NOUNS}{_POLICY_PREP_OBJ}\s+(?:was|is|has\s+been|were|have\s+been)\s+{_POLICY_LIFT_VERBS}"
+    rf"{_POLICY_LIFT_NOUNS}{_POLICY_PREP_OBJ}\s+(?:was|is|has\s+been|were|have\s+been)\s+{_POLICY_LIFT_ADV}{_POLICY_LIFT_VERBS}"
     rf"|{_POLICY_LIFT_NOUNS}{_POLICY_PREP_OBJ}\s+(?:(?:is|are)\s+)?(?:no\s+longer\s+(?:applies|in\s+effect|holds|stands|active|enforced|in\s+place)|has\s+ended|is\s+over|is\s+gone)"
-    rf"|{_POLICY_LIFT_VERBS}\s+(?:the\s+|that\s+|this\s+|our\s+|its\s+)?"
-    rf"(?:old\s+|previous\s+|former\s+|prior\s+)?(?:ai[\s-]+|llm[\s-]+)?{_POLICY_LIFT_NOUNS}"
+    rf"|{_POLICY_LIFT_VERBS}\s+(?:(?:the|that|this|our|its|old|previous|former|prior|existing|original|earlier)\s+){{0,3}}"
+    rf"(?:[a-z0-9/'._-]+\s+){{0,3}}{_POLICY_LIFT_NOUNS}"
     r")\b",
     re.I,
 )
 _POLICY_LIFT_NEG_RE = re.compile(
     rf"\b(?:not|never|don't|do\s+not|didn't|did\s+not|hasn't|has\s+not|haven't|have\s+not|"
     rf"wasn't|was\s+not|isn't|is\s+not|won't|will\s+not|cannot|can't|yet\s+to(?:\s+be)?)\s+"
-    rf"(?:been\s+|be\s+)?{_POLICY_LIFT_VERBS}\b",
+    rf"(?:been\s+|be\s+)?(?:[a-z]+\s+){{0,2}}{_POLICY_LIFT_VERBS}\b",
     re.I,
 )
 
@@ -344,7 +345,7 @@ _CONDITIONAL_QUALIFIER_RE = re.compile(
     r"undisclosed|unreviewed|untested|unverified|unattributed|unlabel(?:ed|led)|unexplained|"
     r"low[\s-]+effort|drive[\s-]+by|unsupervised|unchecked|blind(?:ly)?|unvetted|unedited|"
     r"without\s+(?:[a-z'-]+\s+){0,3}"
-    r"(?:disclos\w+|review\w*|test\w*|verif\w*|understand\w*|attribut\w*|check\w*|validat\w*|inspect\w*|audit\w*)|"
+    r"(?:disclos\w+|review\w*|test\w*|verif\w*|understand\w*|attribut\w*|check\w*|validat\w*|inspect\w*|audit\w*|approv\w*)|"
     r"unless\s+(?:[a-z'-]+\s+){0,7}"
     r"(?:disclos\w+|review\w*|test\w*|verif\w*|underst(?:and\w*|ood)|attribut\w*|check\w*|validat\w*|inspect\w*|audit\w*)|"
     r"if\s+(?:not\s+|un)(?:disclos\w+|review\w*|test\w*|verif\w*|check\w*|validat\w*|vetted)|"
@@ -387,10 +388,21 @@ _IMPLICIT_CONTRIB_AI_RE = re.compile(
     re.I,
 )
 
+_NOT_REQ_FORBIDDEN_WORD = (
+    r"(?:pull\s+requests?|prs?|code|codebase|patch(?:es)?|commits?|contributions?|contributors?|"
+    r"submissions?|slop|reviews?|issues?|comments?|responses?|replies?|diffs?|changes?|files?)"
+)
 _NOT_REQUIRED_AI_RE = re.compile(
-    r"\b(?:no|zero)\s+(?:[a-z0-9/\x27.-]+\s+){0,2}"
+    r"\b(?:"
+    r"(?:no|zero)\s+(?:(?!" + _NOT_REQ_FORBIDDEN_WORD + r"\b)[a-z0-9/\x27._-]+\s+){0,3}"
     r"(?:ai|a\.i\.|llms?|large\s+language\s+models?|gen[\s-]?ai|chatgpt|claude|copilot|cursor|gemini)\s+"
-    r"(?:[a-z0-9/\x27.-]+\s+){0,3}(?:(?:is|are)\s+)?(?:required|needed|necessary|mandatory)\b",
+    r"(?:(?!" + _NOT_REQ_FORBIDDEN_WORD + r"\b)[a-z0-9/\x27._-]+,?\s+){0,8}"
+    r"(?:(?:is|are)\s+)?(?:required|needed|necessary|mandatory)"
+    r"|(?:require(?:s|d)?|need(?:s|ed)?)\s+(?:no|zero)\s+"
+    r"(?:(?!" + _NOT_REQ_FORBIDDEN_WORD + r"\b)[a-z0-9/\x27._-]+\s+){0,3}"
+    r"(?:ai|a\.i\.|llms?|large\s+language\s+models?|gen[\s-]?ai|chatgpt|claude|copilot|cursor|gemini)"
+    r"(?!\s+" + _NOT_REQ_FORBIDDEN_WORD + r"\b)"
+    r")\b",
     re.I,
 )
 

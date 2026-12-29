@@ -964,3 +964,30 @@ def test_v6_audited_open_tier_precedence_and_phone_regex_precision(tmp_path):
         assert policy.check_repo_policy(conn, "acme/open-with-pb-ban")["kind"] == "AI_BAN"
     finally:
         conn.close()
+
+
+def test_v7_adverbial_policy_lift_and_not_required_coordination() -> None:
+    allowed = [
+        "Our previous ban on LLM-generated pull requests\nhas been **officially repealed** as of 2026.",
+        "The ban on AI-assisted or LLM-generated pull requests and commits has been permanently rescinded.",
+        "We formally repealed our old AI-generated contribution ban.",
+        "**No LLM** or paid API key is required to build and test this package.",
+        "No AI account, GPU, or paid API key is needed to run the test suite.",
+        "This CLI requires no LLM or external API key to operate.",
+        "Do not merge AI-generated PRs without maintainer approval.",
+    ]
+    blocked = [
+        "Our ban on AI pull requests has NOT been officially lifted.",
+        "The AI ban will never be formally repealed.",
+        "No AI-generated PRs, human-written code is required.",
+        "No AI code is needed here.",
+        "No LLM contributions are needed.",
+        "We need no AI code in this repository.",
+        "No AI PRs, without exception.",
+    ]
+    for txt in allowed:
+        res = policy.check_license_rider(txt)
+        assert res["ok"] is True, f"Expected allow for {txt!r}, got {res}"
+    for txt in blocked:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] is True and res["kind"] == "AI_BAN", f"Expected AI_BAN for {txt!r}, got {res}"
