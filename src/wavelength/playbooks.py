@@ -136,6 +136,7 @@ def preflight_pr(conn: sqlite3.Connection | None, repo: str, title: str, body: s
         admission = guardrails.evaluate_admission(
             conn, repo, action_kind=action_kind, open_prs=open_prs, title=title, body=body, **admission_options,
         )
+        result["allowed"] = admission.allowed
         if not admission.allowed:
             problems.append(admission.wait_reason)
         result.update(ok=not problems, admission=asdict(admission))

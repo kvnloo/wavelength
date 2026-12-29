@@ -218,9 +218,10 @@ def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None =
             if not self._guard():
                 return
             path = urlparse(self.path).path
-            if path not in {"/api/v1/draft-dm", "/api/queue/decide"}:
+            if path not in {"/api/v1/draft-dm", "/api/queue/decide", "/api/preflight"}:
                 return self._send(404, {"error": "not found"})
-            if path == "/api/queue/decide" and self.headers.get_content_type() != "application/json":
+            if (path in {"/api/queue/decide", "/api/preflight"}
+                    and self.headers.get_content_type() != "application/json"):
                 return self._send(415, {"error": "expected application/json"})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -234,7 +235,19 @@ def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None =
                 conn = connect(db_path)
                 try:
                     if path == "/api/queue/decide":
-                        result = service.decide_queued_action(conn, **payload)
+                        allowed = {"action_id", "status", "head_sha", "open_prs"}
+                        if set(payload) - allowed:
+                            raise ValueError("Unexpected decision fields")
+                        result = service.decide_queued_action(
+                            conn, payload.get("action_id"), payload.get("status"),
+                            head_sha=payload.get("head_sha", ""), open_prs=payload.get("open_prs"),
+                        )
+                    elif path == "/api/preflight":
+                        allowed = {"repo", "title", "body", "action_kind", "artifact_key", "head_sha",
+                                   "loc_changed", "files_changed", "open_prs", "expected_source_sha"}
+                        if set(payload) - allowed or "repo" not in payload:
+                            raise ValueError("Invalid preflight fields")
+                        result = service.evaluate_action_preflight(conn, **payload)
                     else:
                         result = service.draft_dm(conn, payload)
                 finally:

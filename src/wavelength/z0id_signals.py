@@ -8,8 +8,10 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 
 from .db import immediate, utc_datetime
+from .model_router import contains_private_data
 
-_RAW_FIELDS = {"body", "messagetext", "rawcontent", "dmtext", "transcript", "emailbody", "prompt"}
+_RAW_FIELDS = {"email", "phone", "message", "text", "secret", "token", "password", "dm", "body", "prompt",
+               "transcript", "raw", "content", "messagetext", "rawcontent", "dmtext", "emailbody"}
 _FIELDS = {"source_ref", "entity_key", "relation_type", "signal_count", "observed_at", "consented", "metadata"}
 _RELATIONS = {"follow", "prior_coauthor", "collaborator", "maintainer_review", "public_pr", "saved_item", "prior_work"}
 _INTEREST = {"follow", "saved_item", "prior_work"}
@@ -38,6 +40,8 @@ def reject_raw_content(value) -> None:
 def _token(value, name: str) -> str:
     if not isinstance(value, str) or not _TOKEN.fullmatch(value):
         raise ValueError(f"{name} must be a bounded metadata identifier")
+    if contains_private_data(value):
+        raise RawTextRejectedError("Private content in signal metadata")
     return value
 
 

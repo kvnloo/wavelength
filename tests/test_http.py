@@ -132,3 +132,8 @@ def test_http_queue_digest_and_local_decision(server, seeded):
     assert status == 200 and decided["status"] == "approved"
     assert get(server + "/api/digest")[1] == {"items": []}
     assert seeded.execute("SELECT count(*) FROM action_attempts").fetchone()[0] == 0
+
+
+def test_decision_rejects_unknown_fields(server):
+    payload = json.dumps({"action_id": 1, "status": "rejected", "extra": True}).encode()
+    assert get(server + "/api/queue/decide", {"Content-Type": "application/json"}, payload)[0] == 400

@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from . import config
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 
 
 def utcnow() -> str:
@@ -76,7 +76,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     version = get_meta(conn, "schema_version") if exists else ""
     if version == SCHEMA_VERSION:
         return
-    if version not in {"", "1"}:
+    if version not in {"", "1", "2"}:
         raise RuntimeError(f"Unsupported database schema version {version}")
     try:
         conn.executescript("BEGIN IMMEDIATE;\n" + _schema_sql())

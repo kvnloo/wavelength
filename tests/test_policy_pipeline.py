@@ -97,3 +97,9 @@ def test_callback_can_cite_a_standalone_sentence_in_a_longer_line(conn):
     snapshot = extract_policy_stage1b(conn, REPO, {"AGENTS.md": document}, llm_callback=cite)
     assert snapshot.ai_allowed == "no"
     assert snapshot.evidence["ai_allowed"] == [{"source": "AGENTS.md", "line": 1, "snippet": snippet}]
+
+
+def test_discovery_preserves_fresh_verified_policy(conn):
+    verified = extract_policy_stage1b(conn, REPO, {"AGENTS.md": "AI contributions are allowed."}, now=AT)
+    assert record_stage1a_discovery(conn, REPO, "AGENTS.md", "new", now=AT) == verified
+    assert get_policy_snapshot(conn, REPO) == verified

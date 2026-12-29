@@ -37,3 +37,17 @@ def test_rejects_raw_metadata_before_any_write(conn, key):
 def test_rejects_invalid_derived_records(conn, change):
     with pytest.raises(ValueError):
         import_derived_signals(conn, [RECORD | change])
+
+
+@pytest.mark.parametrize("change", [
+    {"entity_key": "bob" + "@" + "example.com"},
+    {"metadata": {"email": "value"}},
+    {"metadata": {"phone": "+15551234567"}},
+    {"metadata": {"message": "hi"}},
+    {"metadata": {"k": "sk-" + "abcdef1234567890"}},
+    {"source_ref": "sk-" + "abcdef1234567890"},
+    {"metadata": {"k": "bob" + "@" + "example.com"}},
+])
+def test_private_values_rejected(conn, change):
+    with pytest.raises(ValueError):
+        import_derived_signals(conn, [RECORD | change])

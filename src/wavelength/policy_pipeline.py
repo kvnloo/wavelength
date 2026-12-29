@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 
-from .db import utc_datetime
+from .db import immediate, utc_datetime
 from .model_router import T0PrivacyBoundaryError, build_t0_payload
 
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+", re.ASCII)
@@ -124,9 +124,14 @@ def record_stage1a_discovery(
     if not isinstance(source_sha, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", source_sha):
         raise ValueError("A source revision is required")
     build_t0_payload({"repo": repo, "source_path": source_path, "source_sha": source_sha})
-    return _store(conn, RepoPolicySnapshot(
+    candidate = RepoPolicySnapshot(
         repo, "stage1a_unverified", source_path, source_sha, utc_datetime(now).isoformat(), ttl_hours=_ttl(ttl_hours),
-    ))
+    )
+    with immediate(conn):
+        existing = get_policy_snapshot(conn, repo)
+        if is_policy_fresh(existing, now):
+            return existing
+        return _store(conn, candidate)
 
 
 def snapshot_from_row(row: sqlite3.Row) -> RepoPolicySnapshot:

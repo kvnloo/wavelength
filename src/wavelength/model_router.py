@@ -43,6 +43,7 @@ _PRIVATE = re.compile(
     r"/(?:Users|home)/|~/|\bgh[pousr]_|github_pat_|\bsk-|\bAKIA[0-9A-Z]{16}\b|BEGIN .* PRIVATE KEY|"
     r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?<!\w)@[A-Za-z0-9][A-Za-z0-9-]*", re.I,
 )
+_PHONE = re.compile(r"(?<![\w.])(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?!\w)")
 _IPV4 = re.compile(r"(?<![\d.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\d.])")
 
 
@@ -56,13 +57,17 @@ def _nonpublic_ip(text: str) -> bool:
     return False
 
 
+def contains_private_data(text: str) -> bool:
+    return bool(_PRIVATE.search(text) or _PHONE.search(text) or _nonpublic_ip(text))
+
+
 def build_t0_payload(payload: dict, privacy_tier: str = "T0") -> dict:
     if privacy_tier != "T0" or not isinstance(payload, dict) or set(payload) - _FIELDS:
         raise T0PrivacyBoundaryError("Only allowlisted public fields may cross the T0 boundary")
 
     def checked(value, depth=0):
         if isinstance(value, str):
-            if _PRIVATE.search(value) or _nonpublic_ip(value):
+            if contains_private_data(value):
                 raise T0PrivacyBoundaryError("Private content in public payload")
         elif isinstance(value, list):
             if depth >= 4:

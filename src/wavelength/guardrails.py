@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -16,6 +17,21 @@ from .z0id_signals import reject_raw_content
 _MAX_LOC = 150
 _MAX_FILES = 4
 _MAX_DIGEST = 5
+
+
+_PROSE_TERMS = (
+    "delve", "leverage", "seamlessly", "tapestry", "holistic", "pivotal", "paramount", "cutting-edge",
+    "synergy", "supercharge", "game-changer", "robust", "elevate", "hope this finds you well",
+    "huge fan of your", "I did not run the full testsuite", "clean on the touched lines", "Not verified:",
+)
+
+
+def lint_human_prose(text: str) -> list[str]:
+    violations = [name for char, name in (("\u2014", "em-dash"), ("\u2013", "en-dash")) if char in text]
+    for term in _PROSE_TERMS:
+        if re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text, re.I):
+            violations.append(term)
+    return violations
 
 
 @dataclass(frozen=True)
@@ -170,6 +186,11 @@ def evaluate_admission(
         or (snapshot.ai_allowed == "unknown" and "ai_allowed" in snapshot.evidence)
     ):
         return _blocked("autonomous_pr_disallowed", "Verify that the policy permits this autonomous pull request.")
+    if snapshot.human_prose_required == "yes":
+        violations = [f"{name}: {item}" for name, value in (("title", title), ("body", body))
+                      for item in lint_human_prose(value)]
+        if violations:
+            return _blocked("human_prose_lint", "; ".join(violations))
     if any(pattern.casefold() in (title + "\n" + body).casefold() for pattern in snapshot.banned_patterns):
         return _blocked("banned_pattern", "Remove wording prohibited by the contribution policy.")
     if loc_changed > _MAX_LOC or files_changed > _MAX_FILES:

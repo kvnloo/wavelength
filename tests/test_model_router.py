@@ -138,3 +138,10 @@ def test_runner_stops_sending_after_two_auth_failures(conn):
             runner.run([{"repo": "example-org/sample-lib"}])
         assert error.value.error_class == "infra_auth"
     assert len(requests) == 2
+
+
+def test_phone_is_rejected_from_public_payload():
+    from wavelength.model_router import T0PrivacyBoundaryError, build_t0_payload
+
+    with pytest.raises(T0PrivacyBoundaryError):
+        build_t0_payload({"issue_body_public": "+1 555 123 4567"})

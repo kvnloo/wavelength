@@ -101,3 +101,17 @@ def test_proposal_decision_and_derived_import_cli(env, capsys, tmp_path):
         "consented": True, "observed_at": "2026-01-01T00:00:00Z",
     }]))
     assert json.loads(run(capsys, "z0id-import", str(signals))[1])["imported"] == 1
+
+
+def test_human_prose_preflight(env, capsys, tmp_path):
+    repo = "example-org/sample-lib"
+    run(capsys, "init")
+    docs = tmp_path / "policy.json"
+    docs.write_text(json.dumps({"AGENTS.md": "Autonomous PRs are allowed.\nHuman-written prose is required."}))
+    assert run(capsys, "policy", "audit-stage1b", repo, str(docs))[0] == 0
+    code, out = run(capsys, "preflight", repo, "--head-sha", "head", "--title", "a \u2014 b")
+    result = json.loads(out)
+    assert code == 1 and result["allowed"] is False
+    assert result["admission"]["decision_code"] == "human_prose_lint"
+    assert "em-dash" in result["admission"]["wait_reason"]
+    assert run(capsys, "preflight", repo, "--head-sha", "head", "--title", "Fix a bug")[0] == 0

@@ -227,3 +227,12 @@ def test_product_slice_stale_affiliation_or_unanswered_outreach_waits(conn, poli
     assert reason in action["wait_reason"]
     with pytest.raises(ValueError, match="wait reason"):
         decide_action(conn, action["id"], "approved", now=AT, head_sha="abc", open_prs=0)
+
+
+def test_human_prose_lint_details():
+    from wavelength.guardrails import lint_human_prose
+
+    assert lint_human_prose("A plain sentence.") == []
+    assert lint_human_prose("A \u2014 B \u2013 leverage; Not verified:") == [
+        "em-dash", "en-dash", "leverage", "Not verified:",
+    ]
