@@ -20,6 +20,17 @@ def _schema(props: dict[str, Any], required: list[str] | None = None) -> dict[st
 _S = {"type": "string"}
 _I = {"type": "integer"}
 TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
+    "wavelength_doctor": ("Check local database freshness, policy coverage, reply debt and breakers.", _schema({})),
+    "wavelength_policy_status": ("Inspect verified contribution policy and freshness.", _schema({"repo": _S})),
+    "wavelength_reply_debt": ("Summarize open replies, optionally scoped to a repository.",
+                              _schema({"repo": _S, "limit": _I})),
+    "wavelength_daily_digest": ("List up to five local proposals for review.", _schema({"limit": _I})),
+    "wavelength_preflight_action": (
+        "Evaluate policy, reply debt and local guardrails before a proposed action.",
+        _schema({"repo": _S, "action_kind": _S, "artifact_key": _S, "head_sha": _S, "loc_changed": _I,
+                 "files_changed": _I, "open_prs": _I, "expected_source_sha": _S, "title": _S, "body": _S},
+                ["repo", "action_kind", "head_sha"]),
+    ),
     "wavelength_who": ("Collaborator card: identities with proof, reciprocity, warm paths, owed threads.",
                        _schema({"handle": _S, "platform": _S}, ["handle"])),
     "wavelength_search": ("Full-text search over people, creators and orgs.",
@@ -68,6 +79,11 @@ def _add_proof(conn, a: dict[str, Any]):
 
 
 HANDLERS: dict[str, Callable[[Any, dict[str, Any]], Any]] = {
+    "wavelength_doctor": lambda c, a: service.doctor_report(c),
+    "wavelength_policy_status": lambda c, a: service.policy_status(c, a.get("repo")),
+    "wavelength_reply_debt": lambda c, a: service.get_reply_debt_summary(c, a.get("repo"), limit=a.get("limit", 50)),
+    "wavelength_daily_digest": lambda c, a: service.build_daily_digest_summary(c, a.get("limit", 5)),
+    "wavelength_preflight_action": lambda c, a: service.evaluate_action_preflight(c, **a),
     "wavelength_who": lambda c, a: graph.who(c, a["handle"], a.get("platform", "github")),
     "wavelength_search": lambda c, a: {"items": graph.search(c, a["query"], a.get("kind"), int(a.get("limit", 20)))},
     "wavelength_path": _path,

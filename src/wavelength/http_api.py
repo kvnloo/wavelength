@@ -144,7 +144,7 @@ def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None =
             url = urlparse(self.path)
             qs = parse_qs(url.query)
 
-            is_api = url.path == "/health" or url.path.startswith("/api/v1/")
+            is_api = url.path == "/health" or url.path.startswith("/api/")
             is_live_atlas = (
                 atlas_root is not None
                 and url.path == "/data/atlas.json"
@@ -165,13 +165,29 @@ def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None =
                 if is_live_atlas:
                     payload = atlas.export_atlas(conn, _limit(qs, 500, cap=2500))
                     return self._send(200, payload, {"Cache-Control": "no-store"})
-                self._send(*self._route_get(conn, url.path, qs))
+                status, payload = self._route_get(conn, url.path, qs)
+                self._send(status, payload, {"Cache-Control": "no-store"})
+            except ValueError as exc:
+                self._send(400, {"error": str(exc)})
             except Exception as exc:
                 self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
             finally:
                 conn.close()
 
         def _route_get(self, conn, path: str, qs: dict[str, list[str]]) -> tuple[int, dict]:
+            repo = qs.get("repo", [None])[0]
+            if path == "/api/health":
+                report = service.doctor_report(conn)
+                return (200 if report["ok"] else 503), report
+            if path == "/api/policy":
+                return 200, service.policy_status(conn, repo)
+            if path == "/api/reply-debt":
+                return 200, service.get_reply_debt_summary(conn, repo, limit=_limit(qs, 50))
+            if path == "/api/queue":
+                return 200, service.list_action_queue(conn, repo, status=qs.get("status", [None])[0],
+                                                      limit=_limit(qs, 50))
+            if path == "/api/digest":
+                return 200, service.build_daily_digest_summary(conn, _limit(qs, 5, cap=5))
             if path == "/health":
                 s = stats(conn)
                 return 200, {
@@ -201,10 +217,15 @@ def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None =
         def do_POST(self) -> None:  # noqa: N802
             if not self._guard():
                 return
-            if urlparse(self.path).path != "/api/v1/draft-dm":
+            path = urlparse(self.path).path
+            if path not in {"/api/v1/draft-dm", "/api/queue/decide"}:
                 return self._send(404, {"error": "not found"})
+            if path == "/api/queue/decide" and self.headers.get_content_type() != "application/json":
+                return self._send(415, {"error": "expected application/json"})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
+                if length < 0:
+                    raise ValueError("invalid content length")
                 if length > MAX_BODY:
                     return self._send(413, {"error": "body too large"})
                 payload = json.loads(self.rfile.read(length) or b"{}")
@@ -212,14 +233,19 @@ def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None =
                     raise ValueError("body must be a JSON object")
                 conn = connect(db_path)
                 try:
-                    result = service.draft_dm(conn, payload)
+                    if path == "/api/queue/decide":
+                        result = service.decide_queued_action(conn, **payload)
+                    else:
+                        result = service.draft_dm(conn, payload)
                 finally:
                     conn.close()
-            except (ValueError, json.JSONDecodeError) as exc:
+            except FileNotFoundError as exc:
+                return self._send(503, {"error": str(exc)})
+            except (TypeError, ValueError) as exc:
                 return self._send(400, {"error": str(exc)})
             except Exception as exc:
                 return self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
-            self._send(200, result)
+            self._send(200, result, {"Cache-Control": "no-store"})
 
     return Handler
 

@@ -5,7 +5,8 @@ import urllib.request
 
 import pytest
 
-from wavelength import config, http_api
+from wavelength import config, http_api, service
+from wavelength.model_router import CircuitBreaker
 
 
 @pytest.fixture()
@@ -78,3 +79,56 @@ def test_draft_dm_resolves_cross_platform_handle(server):
     assert out["recipient"] == "carol_ml"
     assert out["deep_link"] == "https://x.com/carol_ml"
     assert "Carol ML" in out["draft"]
+
+
+def test_policy_health_reports_outcomes_reply_debt_and_breakers(server, seeded):
+    repo = "acme-labs/widget"
+    status, report, headers = get(server + "/api/health")
+    assert status == 503 and report["last_outcome_at"] is None
+    assert headers["Cache-Control"] == "no-store"
+    assert report["reply_debt"]["open_total"] > 0
+    service.audit_policy_stage1b(seeded, repo, {"AGENTS.md": "AI contributions are allowed."})
+    assert get(server + "/api/policy?repo=ACME-LABS%2FWIDGET")[1]["fresh"]
+    assert get(server + "/api/reply-debt?repo=ACME-LABS%2FWIDGET")[1]["open_total"] > 0
+    breaker = CircuitBreaker(seeded, "public-model")
+    breaker.failure("infra_auth")
+    breaker.failure("infra_auth")
+    status, report, _ = get(server + "/api/health")
+    assert status == 503 and report["outcome_fresh"]
+    assert report["policy_coverage"]["fresh_verified"] == 1
+    assert report["open_breakers"][0]["lane_name"] == "public-model"
+
+
+def test_health_ready_only_after_an_outcome(db_path, conn):
+    srv = http_api.make_server(str(db_path), port=0)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        service.audit_policy_stage1b(conn, "example-org/sample-lib", {"AGENTS.md": "AI contributions are allowed."})
+        assert get(f"http://127.0.0.1:{srv.server_port}/api/health")[0] == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join()
+
+
+def test_http_queue_digest_and_local_decision(server, seeded):
+    repo = "example-org/sample-lib"
+    service.audit_policy_stage1b(seeded, repo, {"AGENTS.md": "AI contributions are allowed."})
+    action = service.propose_queued_action(
+        seeded, repo, action_kind="review", head_sha="head-1", primary_action="Check the example",
+        alternative_action="Save for later", why_beats_alternative="The fixture is ready.",
+        user_evidence={"prior_work": "examples"}, target_evidence={"verification": "public fixture"},
+    )
+    assert get(server + "/api/queue?repo=example-org%2Fsample-lib")[1]["items"][0]["status"] == "proposed"
+    assert get(server + "/api/digest")[1]["items"][0]["id"] == action["id"]
+    url = server + "/api/queue/decide"
+    payload = json.dumps({"action_id": action["id"], "status": "approved", "head_sha": "head-1"}).encode()
+    headers = {"Content-Type": "application/json"}
+    assert get(url, headers | {"Origin": "https://example.com"}, payload)[0] == 403
+    assert get(url, data=payload)[0] == 415
+    assert get(url, headers, b"{}")[0] == 400
+    status, decided, _ = get(url, headers, payload)
+    assert status == 200 and decided["status"] == "approved"
+    assert get(server + "/api/digest")[1] == {"items": []}
+    assert seeded.execute("SELECT count(*) FROM action_attempts").fetchone()[0] == 0

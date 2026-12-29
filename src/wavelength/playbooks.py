@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from dataclasses import asdict
 from typing import Any
 
+from . import guardrails
 from .db import utcnow
 
 _CAP = re.compile(
@@ -104,28 +106,37 @@ def learn_playbook(conn: sqlite3.Connection, client: Any, repo: str) -> dict[str
     return get_playbook(conn, repo)
 
 
-def preflight_pr(conn: sqlite3.Connection, repo: str, title: str, body: str,
-                 open_prs: int | None = None) -> dict[str, Any]:
-    """Check a draft PR against the stored playbook before you open it."""
+def preflight_pr(conn: sqlite3.Connection | None, repo: str, title: str, body: str,
+                 open_prs: int | None = None, *, action_kind: str | None = None,
+                 **admission_options: Any) -> dict[str, Any]:
+    """Check a draft against the playbook and optionally enforce current admission."""
     problems: list[str] = []
     warnings: list[str] = []
-    row = conn.execute("SELECT * FROM repo_playbooks WHERE repo=?", (repo.lower(),)).fetchone()
+    row = conn.execute("SELECT * FROM repo_playbooks WHERE repo=?", (repo.lower(),)).fetchone() if conn else None
     if not title.strip():
         problems.append("PR title is empty")
     if row is None:
         warnings.append("no playbook stored for this repo; read CONTRIBUTING first")
-        return {"ok": not problems, "problems": problems, "warnings": warnings}
-    haystack = f"{title}\n{body}".lower()
-    for ban in json.loads(row["bans_json"]):
-        if ban.lower() in haystack:
-            problems.append(f"repo bans: {ban}")
-    cap = row["max_open_prs"]
-    if cap is not None and open_prs is not None and open_prs >= cap:
-        problems.append(f"open PR cap reached ({open_prs}/{cap})")
-    body_low = body.lower()
-    for section in json.loads(row["sections_json"]):
-        if section.lower() not in _SKIP_SECTIONS and section.lower() not in body_low:
-            problems.append(f"missing required section: {section}")
-    if cap is not None and open_prs is None:
-        warnings.append(f"repo allows {cap} open PRs; pass open_prs to enforce it")
-    return {"ok": not problems, "problems": problems, "warnings": warnings}
+    else:
+        haystack = f"{title}\n{body}".lower()
+        for ban in json.loads(row["bans_json"]):
+            if ban.lower() in haystack:
+                problems.append(f"repo bans: {ban}")
+        cap = row["max_open_prs"]
+        if cap is not None and open_prs is not None and open_prs >= cap:
+            problems.append(f"open PR cap reached ({open_prs}/{cap})")
+        body_low = body.lower()
+        for section in json.loads(row["sections_json"]):
+            if section.lower() not in _SKIP_SECTIONS and section.lower() not in body_low:
+                problems.append(f"missing required section: {section}")
+        if cap is not None and open_prs is None:
+            warnings.append(f"repo allows {cap} open PRs; pass open_prs to enforce it")
+    result = {"ok": not problems, "problems": problems, "warnings": warnings}
+    if conn is not None and action_kind is not None:
+        admission = guardrails.evaluate_admission(
+            conn, repo, action_kind=action_kind, open_prs=open_prs, title=title, body=body, **admission_options,
+        )
+        if not admission.allowed:
+            problems.append(admission.wait_reason)
+        result.update(ok=not problems, admission=asdict(admission))
+    return result
