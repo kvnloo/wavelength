@@ -70,6 +70,7 @@ TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
             {
                 "handle": _S,
                 "platform": _S,
+                "repo": _S,
                 "project_tag": _S,
                 "license_text": _S,
                 "license_path": _S,
@@ -162,7 +163,7 @@ def _add_proof(conn, a: dict[str, Any]):
 
 
 def _check_policy(conn, a: dict[str, Any]):
-    out: dict[str, Any] = {}
+    out: dict[str, Any] = {"allowed": True, "blocked_by": None}
     if a.get("handle"):
         platform = a.get("platform", "github")
         eid = graph.resolve(conn, a["handle"], platform=platform)
@@ -171,6 +172,15 @@ def _check_policy(conn, a: dict[str, Any]):
         else:
             out.update(graph.check_contact_policy(conn, eid, project_tag=a.get("project_tag", "")))
             out["found"] = True
+    repo = str(a.get("repo") or "").strip()
+    if not repo and "/" in str(a.get("project_tag") or ""):
+        repo = str(a.get("project_tag") or "").strip()
+    if repo:
+        rp = policy.check_repo_policy(conn, repo)
+        out["repo_policy"] = rp
+        if rp["blocked"]:
+            out["allowed"] = False
+            out["blocked_by"] = out.get("blocked_by") or rp["kind"]
     if a.get("license_text") or a.get("license_path"):
         lic = policy.check_license_rider(a.get("license_text", ""), path=a.get("license_path"))
         out["license_check"] = lic

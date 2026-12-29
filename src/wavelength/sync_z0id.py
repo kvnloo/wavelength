@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from . import graph
 from .db import utcnow
-from .policy import has_sensitive_material, sanitize_public_text
+from .policy import REPO_POLICY_SEVERITY, has_sensitive_material, sanitize_public_text
 
 PRIVATE_PLATFORMS = {"email", "phone", "sms", "imessage", "whatsapp", "signal", "telegram_phone"}
 URL_PLATFORMS = {"website", "url", "homepage", "blog"}
@@ -93,6 +93,41 @@ def _parse_json_list(raw: str | None) -> list[str]:
     return []
 
 
+def _merge_repo_policy_topics(
+    existing_topics: list[str],
+    incoming_tier: str | None,
+) -> tuple[list[str], str | None]:
+    """Merge a structured repo policy tier into ``topics_json``, keeping the strictest tier."""
+    non_policy: list[str] = []
+    best_tier: str | None = None
+    best_sev = -1
+
+    def _consider(raw_tier: str | None) -> None:
+        nonlocal best_tier, best_sev
+        t = str(raw_tier or "").strip().upper()
+        if t.startswith("POLICY:"):
+            t = t[7:].strip()
+        if not t:
+            return
+        sev = REPO_POLICY_SEVERITY.get(t, 1)
+        if sev > best_sev:
+            best_sev = sev
+            best_tier = t
+
+    for item in existing_topics:
+        s = str(item or "").strip()
+        if not s:
+            continue
+        if s.lower().startswith("policy:"):
+            _consider(s)
+        elif s not in non_policy:
+            non_policy.append(s)
+    _consider(incoming_tier)
+    if best_tier:
+        non_policy.append(f"policy:{best_tier}")
+    return non_policy, best_tier
+
+
 def _sanitize_list(items: list[str], counters: dict[str, int]) -> list[str]:
     out: list[str] = []
     for item in items:
@@ -170,6 +205,7 @@ def sync_from_z0id(
         "redacted_fields": 0,
         "skipped_pii_rows": 0,
         "wide_repos_synced": 0,
+        "repo_policies_synced": 0,
         "rsi_summary_synced": 0,
     }
     now = utcnow()
@@ -186,6 +222,13 @@ def sync_from_z0id(
         }
         key_to_url: dict[str, str] = {}
         key_to_kind: dict[str, str] = {}
+        repo_canonical: dict[str, str] = {}
+        repo_topics_map: dict[str, list[str]] = {}
+        synced_policy_repos: set[str] = set()
+        for r in conn.execute("SELECT repo, topics_json FROM repo_intel").fetchall():
+            rk = str(r[0]).lower()
+            repo_canonical[rk] = str(r[0])
+            repo_topics_map[rk] = _parse_json_list(r[1])
 
         def _bind_identity(
             eid: int,
@@ -527,7 +570,7 @@ def sync_from_z0id(
                     )
                     counters["owed_synced"] += 1
 
-            # 6. Repo intel
+            # 6. Repo intel (including structured policy_tier -> topics_json policy:<TIER>)
             if "repo_intel" in src_tables:
                 ri_cols = _cols(src, "repo_intel")
                 lang_col = "lang" if "lang" in ri_cols else ("language" if "language" in ri_cols else "''")
@@ -536,25 +579,47 @@ def sync_from_z0id(
                     if "policy_note" in ri_cols
                     else ("description" if "description" in ri_cols else "''")
                 )
+                tier_col = (
+                    "policy_tier"
+                    if "policy_tier" in ri_cols
+                    else ("ai_policy" if "ai_policy" in ri_cols else "''")
+                )
                 for row in src.execute(
-                    f"SELECT repo, stars, {lang_col} AS lang, {desc_col} AS descr FROM repo_intel"
+                    f"SELECT repo, stars, {lang_col} AS lang, {desc_col} AS descr, {tier_col} AS policy_tier "
+                    "FROM repo_intel"
                 ).fetchall():
                     repo_clean, r_ch = sanitize_public_text(str(row["repo"] or ""), max_len=120)
                     if r_ch:
                         counters["redacted_fields"] += 1
                     if not repo_clean:
                         continue
+                    rk = repo_clean.lower()
+                    canonical_repo = repo_canonical.setdefault(rk, repo_clean)
                     lang_clean, _ = sanitize_public_text(str(row["lang"] or ""), max_len=40)
                     desc_clean, d_ch = sanitize_public_text(str(row["descr"] or ""), max_len=240)
                     if d_ch:
                         counters["redacted_fields"] += 1
+                    tier_clean, _ = sanitize_public_text(str(row["policy_tier"] or ""), max_len=40)
+                    merged_topics, best_tier = _merge_repo_policy_topics(
+                        repo_topics_map.get(rk, []), tier_clean
+                    )
+                    repo_topics_map[rk] = merged_topics
+                    if best_tier and best_tier != "UNAUDITED":
+                        synced_policy_repos.add(rk)
                     conn.execute(
                         "INSERT INTO repo_intel(repo, stars, language, description, topics_json, updated_at) "
-                        "VALUES (?, ?, ?, ?, '[]', ?) "
+                        "VALUES (?, ?, ?, ?, ?, ?) "
                         "ON CONFLICT(repo) DO UPDATE SET stars=excluded.stars, language=excluded.language, "
                         "description=COALESCE(NULLIF(excluded.description, ''), repo_intel.description), "
-                        "updated_at=excluded.updated_at",
-                        (repo_clean, int(row["stars"] or 0), lang_clean, desc_clean, now),
+                        "topics_json=excluded.topics_json, updated_at=excluded.updated_at",
+                        (
+                            canonical_repo,
+                            int(row["stars"] or 0),
+                            lang_clean,
+                            desc_clean,
+                            json.dumps(merged_topics),
+                            now,
+                        ),
                     )
                     counters["repo_intel_synced"] += 1
 
@@ -756,33 +821,74 @@ def sync_from_z0id(
             wcon = _open_readonly(wide_db_path)
             try:
                 wtables = _tables(wcon)
-                if "repos" in wtables:
-                    wcols = _cols(wcon, "repos")
+                wtable = "wide_repos" if "wide_repos" in wtables else ("repos" if "repos" in wtables else None)
+                if wtable:
+                    wcols = _cols(wcon, wtable)
                     r_col = "full_name" if "full_name" in wcols else ("repo" if "repo" in wcols else None)
                     if r_col:
                         stars_expr = "stars" if "stars" in wcols else "0 AS stars"
-                        lang_expr = "language" if "language" in wcols else "'' AS language"
+                        lang_expr = (
+                            "language"
+                            if "language" in wcols
+                            else ("lang AS language" if "lang" in wcols else "'' AS language")
+                        )
+                        policy_expr = (
+                            "ai_policy"
+                            if "ai_policy" in wcols
+                            else ("policy_tier AS ai_policy" if "policy_tier" in wcols else "'' AS ai_policy")
+                        )
+                        note_expr = (
+                            "policy_note"
+                            if "policy_note" in wcols
+                            else ("description AS policy_note" if "description" in wcols else "'' AS policy_note")
+                        )
                         with conn:
                             for row in wcon.execute(
-                                f"SELECT {r_col} AS repo, {stars_expr}, {lang_expr} FROM repos"
+                                f"SELECT {r_col} AS repo, {stars_expr}, {lang_expr}, {policy_expr}, {note_expr} "
+                                f"FROM {wtable}"
                             ).fetchall():
-                                repo_c, _ = sanitize_public_text(str(row["repo"] or ""), max_len=120)
+                                repo_c, r_ch = sanitize_public_text(str(row["repo"] or ""), max_len=120)
+                                if r_ch:
+                                    counters["redacted_fields"] += 1
                                 if not repo_c:
                                     continue
+                                rk = repo_c.lower()
+                                canonical_repo = repo_canonical.setdefault(rk, repo_c)
                                 lang_c, _ = sanitize_public_text(str(row["language"] or ""), max_len=40)
+                                note_c, n_ch = sanitize_public_text(str(row["policy_note"] or ""), max_len=240)
+                                if n_ch:
+                                    counters["redacted_fields"] += 1
+                                pol_c, _ = sanitize_public_text(str(row["ai_policy"] or ""), max_len=40)
+                                merged_topics, best_tier = _merge_repo_policy_topics(
+                                    repo_topics_map.get(rk, []), pol_c
+                                )
+                                repo_topics_map[rk] = merged_topics
+                                if best_tier and best_tier != "UNAUDITED":
+                                    synced_policy_repos.add(rk)
                                 conn.execute(
                                     "INSERT INTO repo_intel"
                                     "(repo, stars, language, description, topics_json, updated_at) "
-                                    "VALUES (?, ?, ?, '', '[]', ?) "
+                                    "VALUES (?, ?, ?, ?, ?, ?) "
                                     "ON CONFLICT(repo) DO UPDATE SET "
                                     "stars=MAX(repo_intel.stars, excluded.stars), "
                                     "language=COALESCE(NULLIF(excluded.language, ''), repo_intel.language), "
+                                    "description=COALESCE(NULLIF(repo_intel.description, ''), excluded.description), "
+                                    "topics_json=excluded.topics_json, "
                                     "updated_at=excluded.updated_at",
-                                    (repo_c, int(row["stars"] or 0), lang_c, now),
+                                    (
+                                canonical_repo,
+                                int(row["stars"] or 0),
+                                lang_c,
+                                note_c,
+                                json.dumps(merged_topics),
+                                now,
+                            ),
                                 )
                                 counters["wide_repos_synced"] += 1
             finally:
                 wcon.close()
+
+        counters["repo_policies_synced"] = len(synced_policy_repos)
 
         if rsi_db_path and Path(rsi_db_path).expanduser().is_file():
             rcon = _open_readonly(rsi_db_path)
