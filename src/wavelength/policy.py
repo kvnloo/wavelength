@@ -99,9 +99,10 @@ _QUOTE_NORM_TRANS = str.maketrans(
 )
 
 _HTML_BLOCK_BREAK_RE = re.compile(
-    r"</?(?:br|p|li|ul|ol|div|section|article|blockquote|h[1-6]|tr|hr)(?:\s+[^>]*)?>",
+    r"</?(?:p|li|ul|ol|div|section|article|blockquote|h[1-6]|tr|hr)(?:\s+[^>]*)?>",
     re.I,
 )
+_HTML_SOFT_BREAK_RE = re.compile(r"<br\s*/?>", re.I)
 _HTML_INLINE_TAG_RE = re.compile(
     r"</?(?:b|strong|em|i|u|s|del|ins|mark|code|span|a|kbd|small|sup|sub)(?:\s+[^>]*)?>",
     re.I,
@@ -180,9 +181,11 @@ _PRIVACY_NO_SEND_TO_AI_RE = re.compile(
 )
 
 _MAINTAINER_TOOLING_NOTE_RE = re.compile(
-    r"\b(?:we|maintainers?)\s+(?:do\s+not|don't|never|will\s+not|won't|no\s+longer|avoid(?:s|ing)?)\s+(?:use|using)\s+"
-    r"(?:ai|a\.i\.|llms?|large\s+language\s+models?|bots?|automated\s+tools?|coding\s+agents?)\s+"
-    r"(?:to|for)\s+(?:(?:issue|pr|pull\s+request|code)\s+)?(?:review|triag|moderat|screen|label|summariz|grade|rank|merge|respond)\w*",
+    r"\b(?:we|maintainers?)\s+(?:do\s+not|don't|never|will\s+not|won't|no\s+longer|avoid(?:s|ing)?)\s+"
+    r"(?:use|using)\s+(?:(?:ai|a\.i\.|llms?|large\s+language\s+models?|automated|coding)\s+)?"
+    r"(?:ai|a\.i\.|llms?|large\s+language\s+models?|bots?|tools?|agents?|assistants?|models?)\s+"
+    r"(?:to|for)\s+(?:(?:issue|pr|pull\s+request|code)\s+)?"
+    r"(?:review|triag|moderat|screen|label|summariz|grade|rank|merge|respond)\w*",
     re.I,
 )
 
@@ -221,7 +224,7 @@ _CONTRIB_OBJECT_RE = re.compile(
 )
 
 _POLICY_WORD_RE = re.compile(
-    r"\b(?:policy|rule|stance|ban|restriction|prohibition|moratorium)\b",
+    r"\b(?:polic(?:y|ies)|rules?|stance|bans?|restrictions?|prohibitions?|moratoriums?|moratoria)\b",
     re.I,
 )
 
@@ -279,22 +282,27 @@ _POLICY_LIFT_VERBS = (
     r"(?:lifted|removed|dropped|repealed|rescinded|reversed|revoked|ended|retired|"
     r"relaxed|overturned|sunset(?:ted)?|eliminated|abolished)"
 )
-_POLICY_LIFT_NOUNS = r"(?:ban|policy|restriction|rule|prohibition|moratorium|freeze)"
+_POLICY_LIFT_NOUNS = r"(?:bans?|polic(?:y|ies)|restrictions?|rules?|prohibitions?|moratoriums?|moratoria|freeze)"
 _POLICY_PREP_OBJ = r"(?:\s+(?:on|against|for|regarding|concerning|around|about)(?:\s+[a-z0-9/'._-]+){1,10})?"
 _POLICY_LIFT_ADV = r"(?:(?!not\b|never\b|no\b)[a-z]+\s+){0,2}"
 _POLICY_LIFTED_RE = re.compile(
     r"\b(?:"
-    rf"{_POLICY_LIFT_NOUNS}{_POLICY_PREP_OBJ}\s+(?:was|is|has\s+been|were|have\s+been)\s+{_POLICY_LIFT_ADV}{_POLICY_LIFT_VERBS}"
-    rf"|{_POLICY_LIFT_NOUNS}{_POLICY_PREP_OBJ}\s+(?:(?:is|are)\s+)?(?:no\s+longer\s+(?:applies|in\s+effect|holds|stands|active|enforced|in\s+place)|has\s+ended|is\s+over|is\s+gone)"
-    rf"|{_POLICY_LIFT_VERBS}\s+(?:(?:the|that|this|our|its|old|previous|former|prior|existing|original|earlier)\s+){{0,3}}"
+    rf"{_POLICY_LIFT_NOUNS}{_POLICY_PREP_OBJ}\s+(?:was|is|has\s+been|were|have\s+been)\s+"
+    rf"{_POLICY_LIFT_ADV}{_POLICY_LIFT_VERBS}"
+    rf"|{_POLICY_LIFT_NOUNS}{_POLICY_PREP_OBJ}\s+(?:(?:is|are)\s+)?"
+    r"(?:no\s+longer\s+(?:appl(?:y|ies)|in\s+effect|holds?|stands?|active|enforced|in\s+place)"
+    r"|(?:has|have)\s+ended|(?:is|are)\s+over|(?:is|are)\s+gone)"
+    rf"|{_POLICY_LIFT_VERBS}\s+"
+    r"(?:(?:the|that|this|our|its|old|previous|former|prior|existing|original|earlier)\s+){0,3}"
     rf"(?:[a-z0-9/'._-]+\s+){{0,3}}{_POLICY_LIFT_NOUNS}"
     r")\b",
     re.I,
 )
 _POLICY_LIFT_NEG_RE = re.compile(
-    rf"\b(?:not|never|don't|do\s+not|didn't|did\s+not|hasn't|has\s+not|haven't|have\s+not|"
-    rf"wasn't|was\s+not|isn't|is\s+not|won't|will\s+not|cannot|can't|yet\s+to(?:\s+be)?)\s+"
-    rf"(?:been\s+|be\s+)?(?:[a-z]+\s+){{0,2}}{_POLICY_LIFT_VERBS}\b",
+    r"\b(?:not|never|don't|do\s+not|didn't|did\s+not|hasn't|has\s+not|haven't|have\s+not|"
+    r"wasn't|was\s+not|isn't|is\s+not|aren't|are\s+not|won't|will\s+not|cannot|can't|"
+    r"yet\s+to(?:\s+be)?)\s+"
+    rf"(?:[a-z]+\s+){{0,2}}(?:been\s+|be\s+)?(?:[a-z]+\s+){{0,2}}{_POLICY_LIFT_VERBS}\b",
     re.I,
 )
 
@@ -304,32 +312,45 @@ _NO_BAN_MOD = (
     r"ai|a\.i\.|llm|llms|gen[\s-]?ai|generative|cla|dco|contributing|contribution|contributions|"
     r"commit|contributor|template|style|disclosure|assistance|or|and|/|-)"
 )
+_NO_BAN_COMMA_ITEM = (
+    r"(?:cla|dco|template|assignment|contributor|contributing|commit|style|disclosure|"
+    r"explicit|express|specific|prescribed|formal|official|written|documented|separate|"
+    r"known|stated|published|existing|blanket|strict|hard|general)"
+)
+_NO_BAN_TOKEN = rf"(?:(?:{_NO_BAN_COMMA_ITEM})(?:,\s*|[\s/]+|$)|(?:{_NO_BAN_MOD})(?:[\s/]+|$))"
 _DOUBLE_NEG_BAN_RE = re.compile(
     r"(?:"
     r"\b(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|are\s+not|aren't|"
     r"is\s+not|isn't|not|never|no\s+longer)\s+"
-    r"(?:have\s+(?:a|an|any)\s+|an?\s+)?"
+    r"(?:(?:have|impose|imposing|place|placing|enforce|enforcing|maintain|maintaining|"
+    r"apply|applying|put|putting)\s+(?:a|an|any|strict|blanket)?\s*|an?\s+)?"
     r"(?:"
-    r"ban(?:ning|ned)?|prohibit(?:ing|ed)?|forbid(?:ding|den)?|reject(?:ing|ed)?|"
-    r"disallow(?:ing|ed)?|block(?:ing|ed)?|refus(?:e|ing|ed)|bar(?:ring|red)?|exclud(?:e|ing|ed)|"
-    r"say(?:ing)?\s+no(?:\s+to)?|(?:policy|rule|stance)\s+against|"
-    r"(?:ai|a\.i\.|llm|gen[\s-]?ai)[\s-]+(?:contribution\s+)?(?:ban|prohibition|restriction|free)|"
+    r"ban(?:s|ning|ned)?|prohibit(?:s|ing|ed|ions?)?|forbid(?:s|ding|den)?|reject(?:s|ing|ed)?|"
+    r"disallow(?:s|ing|ed)?|block(?:s|ing|ed)?|refus(?:e|es|ing|ed)|bar(?:s|ring|red)?|"
+    r"exclud(?:e|es|ing|ed)|restrictions?|moratoriums?|moratoria|"
+    r"say(?:s|ing)?\s+no(?:\s+to)?|(?:policy|rule|stance)\s+against|"
+    r"(?:ai|a\.i\.|llm|gen[\s-]?ai)[\s-]+(?:contribution\s+|submission\s+)?"
+    r"(?:bans?|prohibitions?|restrictions?|moratoriums?|free)|"
     r"(?:no|zero|anti)[\s-]+(?:ai|a\.i\.|llms?)\s+(?:policy|rule|stance)"
     r")\b"
     r"|\b(?:no|zero|0)\s+"
-    rf"(?:(?:{_NO_BAN_MOD})(?:[\s/]+|$)){{0,7}}"
-    r"(?:ban|prohibition|restriction|moratorium)\b"
+    rf"(?:{_NO_BAN_TOKEN}){{0,7}}"
+    r"(?:bans?|prohibitions?|restrictions?|moratoriums?|moratoria)\b"
     r"|\b(?:no|zero|0)\s+"
-    r"(?:explicit|express|specific|prescribed|formal|official|written|documented|separate|known|stated|published|existing)?\s*"
-    r"(?:rule|policy|mandate|guideline|requirement|restriction|ban|prohibition)\s+"
+    r"(?:explicit|express|specific|prescribed|formal|official|written|documented|separate|"
+    r"known|stated|published|existing)?\s*"
+    r"(?:rules?|polic(?:y|ies)|mandates?|guidelines?|requirements?|restrictions?|bans?|"
+    r"prohibitions?|moratoriums?|moratoria)\s+"
     r"(?:against|for|on|regarding|about|covering)\b"
     r"|\b(?:no|zero|0)\s+"
-    r"(?:explicit|express|specific|prescribed|formal|official|written|documented|separate|known|stated|published|existing)\s+"
-    rf"(?:(?:{_NO_BAN_MOD})(?:[\s/]+|$)){{0,7}}"
-    r"(?:rule|policy|mandate|guideline|requirement|restriction|ban|prohibition)\b"
+    r"(?:explicit|express|specific|prescribed|formal|official|written|documented|separate|"
+    r"known|stated|published|existing)\s+"
+    rf"(?:{_NO_BAN_TOKEN}){{0,7}}"
+    r"(?:rules?|polic(?:y|ies)|mandates?|guidelines?|requirements?|restrictions?|bans?|"
+    r"prohibitions?|moratoriums?|moratoria)\b"
     r"|\b(?:no|zero|0)\s+"
-    rf"(?:(?:{_NO_BAN_MOD})(?:[\s/]+|$)){{0,7}}"
-    r"(?:rule|policy|mandate|guideline|requirement)\s+(?:found|exists?|in\s+place|here)\b"
+    rf"(?:{_NO_BAN_TOKEN}){{0,7}}"
+    r"(?:rules?|polic(?:y|ies)|mandates?|guidelines?|requirements?)\s+(?:found|exists?|in\s+place|here)\b"
     r")",
     re.I,
 )
@@ -485,8 +506,15 @@ _NEGATED_VERB_RE = re.compile(
 
 _BAN_VERB_RE = re.compile(
     r"\b(?:"
-    r"ban(?:s|ned|ning)?|prohibit(?:s|ed|ing)?|forbid(?:s|den|ding)?|reject(?:s|ed|ing)?|"
-    r"disallow(?:s|ed|ing)?|refus(?:e|es|ed|ing)|declin(?:e|es|ed|ing)|bar(?:s|red|ring)?|exclud(?:e|es|ed|ing)|"
+    r"ban(?:s|ned|ning)?|prohibit(?:s|ed|ing|ions?)?|forbid(?:s|den|ding)?|reject(?:s|ed|ing)?|"
+    r"disallow(?:s|ed|ing)?|refus(?:e|es|ed|ing)|declin(?:e|es|ed|ing)|bar(?:s|red|ring)?|"
+    r"exclud(?:e|es|ed|ing)|moratoriums?|moratoria|"
+    r"(?:ai|a\.i\.|llm|llms|gen[\s-]?ai|generative\s+ai|chatgpt|claude|copilot|cursor|codex|"
+    r"gemini|bot|bots|agent|agents)[\s-]+(?:contribution\s+|submission\s+|pr\s+|code\s+)?restrictions?|"
+    r"restrictions?\s+(?:on|against)\s+(?:[a-z0-9/'._-]+\s+){0,3}"
+    r"(?:ai|a\.i\.|llms?|large\s+language\s+models?|gen[\s-]?ai|generative\s+ai|chatgpt|"
+    r"gpt[\s-]?\d*(?:\.\d+)?|claude|copilot|cursor|codex|gemini|aider|devin|windsurf|bots?|"
+    r"coding\s+agents?|automated\s+(?:prs?|pull\s+requests?|contributions?))|"
     r"unacceptable|unwelcome|ineligible|off[\s-]+limits|"
     r"auto[\s-]*(?:clos(?:e|ed|ing)|reject(?:ed|ing)?)|automatically\s+(?:clos(?:e|ed|ing)|reject(?:ed|ing)?)|"
     r"(?:will\s+be|are|is)\s+(?:immediately\s+|strictly\s+|promptly\s+|instantly\s+|automatically\s+)?(?:closed|rejected|declined|discarded|deleted|ignored)|"
@@ -567,6 +595,7 @@ def _strip_markdown_inline(text: str) -> str:
 
 def _normalize_policy_text(text: str) -> str:
     raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    raw = _HTML_SOFT_BREAK_RE.sub(" ", raw)
     raw = _HTML_BLOCK_BREAK_RE.sub("\n\n", raw)
     raw = _HTML_INLINE_TAG_RE.sub("", raw)
 
@@ -770,9 +799,10 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
         for idx, (hits, is_hist, _) in enumerate(sub_hits):
             if not hits:
                 continue
-            if is_hist and any(later_perm for _, _, later_perm in sub_hits[idx + 1 :]):
+            framed_hist = is_hist or any(h for _, h, _ in sub_hits[:idx])
+            if framed_hist and any(later_perm for _, _, later_perm in sub_hits[idx + 1 :]):
                 continue
-            if is_hist:
+            if framed_hist:
                 sent_is_hist = True
             effective_hits.extend(hits)
 

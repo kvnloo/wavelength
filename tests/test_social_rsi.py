@@ -991,3 +991,34 @@ def test_v7_adverbial_policy_lift_and_not_required_coordination() -> None:
     for txt in blocked:
         res = policy.check_license_rider(txt)
         assert res["blocked"] is True and res["kind"] == "AI_BAN", f"Expected AI_BAN for {txt!r}, got {res}"
+
+
+def test_v8_prohibition_nouns_html_br_and_fronted_historical_reversal() -> None:
+    """v8: prohibition/moratorium/AI-restriction nouns, <br> soft wrap, and fronted historical framing."""
+    bans = [
+        "Note: our restriction on LLM patches has not been formally rescinded.",
+        "The moratorium on AI submissions will never be quietly overturned.",
+        "Our AI restriction has never officially been repealed.",
+        "There is a strict prohibition on Copilot pull requests here.",
+        "We maintain a moratorium on LLM-generated commits.",
+        "No AI, strict prohibition on coding agents.",
+        "<p>We do <strong>not</strong> accept<br>AI-generated PRs.</p>",
+    ]
+    allows = [
+        "There are no restrictions on AI-generated pull requests.",
+        "We do not impose any restrictions on LLM contributions.",
+        "No CLA, blanket AI prohibition or formal assignment gate.",
+        "No DCO, CLA, or AI restriction found.",
+        "Our previous restrictions on AI PRs have been officially lifted.",
+        "The moratorium on LLM patches was quietly ended last month.",
+        "Previously, we prohibited AI-generated PRs. Today we accept them with disclosure.",
+        "Maintainers do not use AI bots to review pull requests.",
+        "A lightweight sandboxing tool for enforcing filesystem and network restrictions on processes.",
+        "Local CLA or mirror restriction.",
+    ]
+    for txt in bans:
+        res = policy.check_license_rider(txt)
+        assert not res["ok"] and res["kind"] == "AI_BAN", f"Expected AI_BAN for {txt!r}, got {res}"
+    for txt in allows:
+        res = policy.check_license_rider(txt)
+        assert res["ok"] and res["kind"] is None, f"Expected allow for {txt!r}, got {res}"
