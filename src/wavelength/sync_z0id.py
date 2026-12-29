@@ -15,7 +15,9 @@ from .db import utcnow
 from .policy import has_sensitive_material, sanitize_public_text
 
 PRIVATE_PLATFORMS = {"email", "phone", "sms", "imessage", "whatsapp", "signal", "telegram_phone"}
+URL_PLATFORMS = {"website", "url", "homepage", "blog"}
 SAFE_URL_RE = re.compile(r"^https?://", re.I)
+DANGEROUS_URI_RE = re.compile(r"(?:^|\s)(?:javascript|vbscript|data|file)\s*:", re.I)
 
 KIND_MAP: dict[str, str] = {
     "person": "person",
@@ -197,11 +199,17 @@ def sync_from_z0id(
             if not p or p in PRIVATE_PLATFORMS:
                 counters["skipped_pii_rows"] += 1
                 return False
-            if has_sensitive_material(raw_handle):
+            if has_sensitive_material(raw_handle) or DANGEROUS_URI_RE.search(str(raw_handle or "")):
+                counters["skipped_pii_rows"] += 1
+                return False
+            if raw_url and DANGEROUS_URI_RE.search(str(raw_url)):
+                counters["skipped_pii_rows"] += 1
+                return False
+            if p in URL_PLATFORMS and not _safe_url(raw_handle):
                 counters["skipped_pii_rows"] += 1
                 return False
             h = _norm_ident_handle(p, raw_handle)
-            if not h or has_sensitive_material(h):
+            if not h or has_sensitive_material(h) or DANGEROUS_URI_RE.search(h):
                 counters["skipped_pii_rows"] += 1
                 return False
             safe_u = _safe_url(raw_url)
@@ -238,7 +246,10 @@ def sync_from_z0id(
             raw_url: str = "",
             raw_bio: str = "",
         ) -> int | None:
-            clean_name, name_changed = sanitize_public_text(label or source_key, max_len=120)
+            raw_label = "" if DANGEROUS_URI_RE.search(str(label or "")) else (label or source_key)
+            if raw_label == "" and label:
+                counters["redacted_fields"] += 1
+            clean_name, name_changed = sanitize_public_text(raw_label or source_key, max_len=120)
             if name_changed:
                 counters["redacted_fields"] += 1
             if not clean_name:
@@ -322,7 +333,12 @@ def sync_from_z0id(
                     pid = str(row["person_id"])
                     plat = str(row["platform"] or "").strip().lower()
                     raw_h = str(row["h"] or "").strip()
-                    if plat in PRIVATE_PLATFORMS or has_sensitive_material(raw_h):
+                    if (
+                        plat in PRIVATE_PLATFORMS
+                        or has_sensitive_material(raw_h)
+                        or DANGEROUS_URI_RE.search(raw_h)
+                        or (plat in URL_PLATFORMS and not _safe_url(raw_h))
+                    ):
                         counters["skipped_pii_rows"] += 1
                         continue
                     eid = key_to_eid.get(pid)

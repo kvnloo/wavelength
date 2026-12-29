@@ -21,6 +21,14 @@ PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d[\d\s().-]{8,}\d)(?!\w)")
 SAFE_URL_RE = re.compile(r"^(?:https?://|/(?!/)|\.{1,2}/|#)", re.I)
 
 CREATOR_PLATFORMS = {"youtube", "bluesky", "mastodon"}
+DANGEROUS_URI_RE = re.compile(r"(?:^|\s)(?:javascript|vbscript|data|file)\s*:", re.I)
+
+
+def _is_public_ident(ident: Any) -> bool:
+    return (
+        str(ident["platform"]).lower() not in PRIVATE_PLATFORMS
+        and not DANGEROUS_URI_RE.search(str(ident["handle"] or ""))
+    )
 PRIVATE_PLATFORMS = {"email", "phone", "sms"}
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 
@@ -253,7 +261,7 @@ def export_atlas(
         grp = entity_group[eid]
         item_id = entity_item_id[eid]
         idents = identities_by_eid.get(eid, [])
-        plats = sorted({i["platform"].lower() for i in idents if i["platform"].lower() not in PRIVATE_PLATFORMS})
+        plats = sorted({i["platform"].lower() for i in idents if _is_public_ident(i)})
         recip = graph.check_reciprocity(conn, eid)
         recip_by_eid[eid] = recip
         state = recip["state"]
@@ -656,7 +664,7 @@ def export_atlas(
             "platforms": sorted({
                 i["platform"].lower()
                 for i in idents
-                if i["platform"].lower() not in PRIVATE_PLATFORMS
+                if _is_public_ident(i)
             }),
             "proof_count": len(idents),
             "next_action": f"Draft a concise note via `wavelength draft {gh_clean or name_clean}` (draft-only).",

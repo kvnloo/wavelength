@@ -73,28 +73,52 @@ _AI_BAN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "no_ai_prs",
         re.compile(
-            r"\b(?:do\s+not|don't|will\s+not|cannot|never)\s+accept\s+"
+            r"\b(?:do\s+not|don't|will\s+not|cannot|never|please\s+do\s+not)\s+"
+            r"(?:accept|submit|open|send|file|post)\s+"
             r"(?:any\s+)?(?:ai|llm|machine|bot)[\s-]*(?:generated|authored|assisted)\s+"
-            r"(?:pull\s+requests|prs|code|contributions|patches)\b",
+            r"(?:pull\s+requests?|prs?|code|contributions?|patches?)\b",
+            re.I,
+        ),
+    ),
+    (
+        "zero_tolerance_ai",
+        re.compile(
+            r"\bzero\s+tolerance\s+for\s+(?:any\s+)?(?:ai|llm|machine|bot)\b",
             re.I,
         ),
     ),
     (
         "ai_prs_banned",
         re.compile(
-            r"\b(?:ai|llm)[\s-]*(?:generated|authored)\s+"
-            r"(?:pull\s+requests|prs|code|contributions|patches)\s+"
-            r"(?:are|will\s+be)\s+(?:prohibited|banned|rejected|closed|not\s+accepted|not\s+allowed)\b",
+            r"\b(?:ai|llm)[\s-]*(?:generated|authored|assisted)\s+"
+            r"(?:pull\s+requests?|prs?|code|contributions?|patches?)\s+"
+            r"(?:are|will\s+be)\s+(?:strictly\s+)?"
+            r"(?:prohibited|banned|rejected|closed|not\s+accepted|not\s+allowed|forbidden)\b",
+            re.I,
+        ),
+    ),
+    (
+        "generated_by_ai_banned",
+        re.compile(
+            r"\b(?:pull\s+requests?|prs?|code|contributions?|patches?)\s+"
+            r"(?:generated|authored|written|produced)\s+by\s+(?:an?\s+)?"
+            r"(?:(?:ai|llm)\s+)?(?:coding\s+agents?|ai\s+agents?|ai|llms?)\b"
+            r"[^\n.]{0,60}\b(?:strictly\s+)?"
+            r"(?:prohibited|banned|rejected|closed|not\s+accepted|not\s+allowed|forbidden)\b",
             re.I,
         ),
     ),
     (
         "strict_no_ai_clause",
         re.compile(
-            r"\bno\s+(?:ai|llm)[\s-]*(?:generated|authored)\s+"
-            r"(?:pull\s+requests|prs|code|contributions|slop)\b",
+            r"\bno\s+(?:ai|llm)[\s-]*(?:generated|authored|assisted)\s+"
+            r"(?:pull\s+requests?|prs?|code|contributions?|patches?|slop)\b",
             re.I,
         ),
+    ),
+    (
+        "strictly_human_only",
+        re.compile(r"\bstrictly\s+human[\s-]+authored\s+only\b", re.I),
     ),
 )
 

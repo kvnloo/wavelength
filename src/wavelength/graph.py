@@ -91,7 +91,8 @@ def merge_entities(conn: sqlite3.Connection, keep: int, drop: int) -> None:
         target = conn.execute(
             "SELECT entity_id FROM targets WHERE entity_id IN (?, ?) ORDER BY CASE state"
             " WHEN 'DO_NOT_CONTACT' THEN 0 WHEN 'AWAITING_RECIP' THEN 1 WHEN 'COOLDOWN_30D' THEN 2"
-            " WHEN 'VALUE_SHIPPED' THEN 3 WHEN 'UNTOUCHED' THEN 4 ELSE 5 END, state DESC,"
+            " WHEN 'WARM_BRIDGE' THEN 3 WHEN 'PUBLIC_RECIP' THEN 4"
+            " WHEN 'VALUE_SHIPPED' THEN 5 WHEN 'UNTOUCHED' THEN 6 ELSE 7 END, state DESC,"
             " cooldown_until DESC, state_changed_at DESC,"
             " CASE WHEN trim(note) = '' THEN 1 ELSE 0 END, note ASC,"
             " CASE WHEN entity_id = ? THEN 0 ELSE 1 END LIMIT 1",
