@@ -154,15 +154,61 @@ _CONTRIB_OBJECT_RE = re.compile(
     re.I,
 )
 
-_POLICY_WORD_RE = re.compile(r"\b(?:policy|rule|stance)\b", re.I)
+_POLICY_WORD_RE = re.compile(
+    r"\b(?:policy|rule|stance|ban|restriction|prohibition|moratorium)\b",
+    re.I,
+)
+
+_STANDALONE_AI_TERM = (
+    r"(?:ai|a\.i\.|llms?|gen[\s-]?ai|generative\s+ai|artificial\s+intelligence|"
+    r"chatgpt|gpt[\s-]?\d*(?:\.\d+)?|claude|copilot|github\s+copilot|cursor|codex|"
+    r"gemini|aider|devin|windsurf|cody|tabnine|coding\s+agents?|ai\s+agents?|ai\s+tools?)"
+)
+_STANDALONE_NO_AI_CLAUSE_RE = re.compile(
+    r"^\s*(?:(?:policy|rule|note|tl;?dr|warning|notice)\s*:\s*)?"
+    r"(?:(?:please|sorry)\s*,?\s*)?"
+    r"(?:"
+    rf"(?:strictly\s+)?(?:no|zero)\s+(?:more\s+)?{_STANDALONE_AI_TERM}"
+    rf"(?:\s*(?:,\s*(?:or|and)\b|,|/|&|\bor\b|\band\b)\s*(?:no\s+)?{_STANDALONE_AI_TERM})*"
+    r"|(?:no|zero|anti)[\s-]+(?:ai|a\.i\.|llms?|gen[\s-]?ai)"
+    r"|(?:ai|llm)[\s-]+free"
+    r")"
+    r"(?:\s*,?\s*(?:please|here|allowed|accepted|welcome|permitted|thanks|thank\s+you))*\s*$",
+    re.I,
+)
+
+_POLICY_LIFT_VERBS = (
+    r"(?:lifted|removed|dropped|repealed|rescinded|reversed|revoked|ended|retired|"
+    r"relaxed|overturned|sunset(?:ted)?|eliminated|abolished)"
+)
+_POLICY_LIFT_NOUNS = r"(?:ban|policy|restriction|rule|prohibition|moratorium|freeze)"
+_POLICY_LIFTED_RE = re.compile(
+    r"\b(?:"
+    rf"{_POLICY_LIFT_NOUNS}\s+(?:was|is|has\s+been|were|have\s+been)\s+{_POLICY_LIFT_VERBS}"
+    rf"|{_POLICY_LIFT_NOUNS}\s+(?:(?:is|are)\s+)?(?:no\s+longer\s+(?:applies|in\s+effect|holds|stands|active|enforced|in\s+place)|has\s+ended|is\s+over|is\s+gone)"
+    rf"|{_POLICY_LIFT_VERBS}\s+(?:the\s+|that\s+|this\s+|our\s+|its\s+)?"
+    rf"(?:old\s+|previous\s+|former\s+|prior\s+)?(?:ai[\s-]+|llm[\s-]+)?{_POLICY_LIFT_NOUNS}"
+    r")\b",
+    re.I,
+)
+_POLICY_LIFT_NEG_RE = re.compile(
+    rf"\b(?:not|never|don't|do\s+not|didn't|did\s+not|hasn't|has\s+not|haven't|have\s+not|"
+    rf"wasn't|was\s+not|isn't|is\s+not|won't|will\s+not|cannot|can't|yet\s+to(?:\s+be)?)\s+"
+    rf"(?:been\s+|be\s+)?{_POLICY_LIFT_VERBS}\b",
+    re.I,
+)
 
 _DOUBLE_NEG_BAN_RE = re.compile(
-    r"\b(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|are\s+not|aren't|"
+    r"\b(?:"
+    r"(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|are\s+not|aren't|"
     r"is\s+not|isn't|not|never|no\s+longer)\s+"
     r"(?:have\s+a\s+)?"
     r"(?:ban(?:ning|ned)?|prohibit(?:ing|ed)?|forbid(?:ding|den)?|reject(?:ing|ed)?|"
     r"disallow(?:ing|ed)?|block(?:ing|ed)?|refus(?:e|ing|ed)|bar(?:ring|red)?|exclud(?:e|ing|ed)|"
-    r"say(?:ing)?\s+no(?:\s+to)?|rule\s+against)\b",
+    r"say(?:ing)?\s+no(?:\s+to)?|rule\s+against|"
+    r"(?:no|zero|anti)[\s-]+(?:ai|a\.i\.|llms?)\s+(?:policy|rule|stance))"
+    r"|no\s+(?:(?:ai|a\.i\.|llms?|gen[\s-]?ai)[\s-]+)?(?:ban|prohibition|restriction)"
+    r")\b",
     re.I,
 )
 
@@ -198,6 +244,13 @@ _IMPLICIT_CONTRIB_AI_RE = re.compile(
     r"vibe[\s-]*cod(?:ed|ing)|"
     r"(?:ai|llm|machine|bot)[\s-]+(?:generated|authored|assisted|written|coded|slop)"
     r")\b",
+    re.I,
+)
+
+_NOT_REQUIRED_AI_RE = re.compile(
+    r"\b(?:no|zero)\s+(?:[a-z0-9/\x27.-]+\s+){0,2}"
+    r"(?:ai|a\.i\.|llms?|gen[\s-]?ai|chatgpt|claude|copilot|cursor|gemini)\s+"
+    r"(?:[a-z0-9/\x27.-]+\s+){0,2}(?:required|needed|necessary|mandatory)\b",
     re.I,
 )
 
@@ -252,7 +305,10 @@ _NEGATED_VERB_RE = re.compile(
     r"tolerate(?:ing|d)?|want|entertain|review(?:ing|ed)?|take|receive|"
     r"submit(?:ting)?|open(?:ing)?|send(?:ing)?|file|filing|post(?:ing)?|contribut(?:e|ing)|"
     r"use|using|write|writing|generat(?:e|ing)|author(?:ing)?|"
+    r"contain(?:ing)?|includ(?:e|ing)|involv(?:e|ing)|rely(?:ing)?\s+on|depend(?:ing)?\s+on|"
+    r"come\s+from|originat(?:e|ing)\s+from|"
     r"be\s+(?:generated|written|authored|created|produced|made|assisted|coded|submitted|"
+    r"drafted|built|developed|composed|prepared|sourced|derived|"
     r"opened|filed|merged|accepted|allowed|permitted|tolerated|reviewed|considered|used)"
     r")"
     r"|not\s+(?:accepted|allowed|permitted|welcome|tolerated|wanted|merged|eligible)"
@@ -332,7 +388,13 @@ def _split_subclauses(sent: str) -> list[str]:
     return out
 
 
+def _clause_lifts_policy(clause: str) -> bool:
+    return bool(_POLICY_LIFTED_RE.search(clause) and not _POLICY_LIFT_NEG_RE.search(clause))
+
+
 def _clause_is_net_permissive(clause: str) -> bool:
+    if _clause_lifts_policy(clause):
+        return True
     if not _PERMISSIVE_STANCE_RE.search(clause):
         return False
     if _NEGATED_VERB_RE.search(clause) or _BAN_VERB_RE.search(clause) or _DIRECT_NO_AI_RE.search(clause):
@@ -345,9 +407,13 @@ def _clause_ai_ban_hits(clause: str) -> list[str]:
         return []
     if _DOUBLE_NEG_BAN_RE.search(clause):
         return []
+    if _clause_lifts_policy(clause):
+        return []
     if _EQUAL_TREATMENT_RE.search(clause):
         return []
     if _MAINTAINER_TOOLING_NOTE_RE.search(clause):
+        return []
+    if _NOT_REQUIRED_AI_RE.search(clause):
         return []
     cond_check_text = _SUMMARY_DISMISSAL_RE.sub(" summary_dismissal ", clause)
     if _CONDITIONAL_QUALIFIER_RE.search(cond_check_text) and not _UNCONDITIONAL_OVERRIDE_RE.search(clause):
@@ -362,6 +428,10 @@ def _clause_ai_ban_hits(clause: str) -> list[str]:
     stripped = _PROJECT_SELF_REF_RE.sub(" this project ", clause)
     has_ai = bool(_AI_ACTOR_RE.search(stripped))
     if not has_ai:
+        return hits
+
+    if _STANDALONE_NO_AI_CLAUSE_RE.search(stripped):
+        hits.append("direct_no_ai_clause")
         return hits
 
     has_contrib = bool(_CONTRIB_OBJECT_RE.search(stripped) or _IMPLICIT_CONTRIB_AI_RE.search(stripped))
@@ -408,7 +478,11 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
         sent_is_curr_perm = bool(
             not effective_hits
             and any(perm for _, _, perm in sub_hits)
-            and (_CURRENT_REVERSAL_CUE_RE.search(sent) or _AI_ACTOR_RE.search(sent))
+            and (
+                _CURRENT_REVERSAL_CUE_RE.search(sent)
+                or _AI_ACTOR_RE.search(sent)
+                or _clause_lifts_policy(sent)
+            )
         )
         sent_records.append((effective_hits, sent_is_hist, sent_is_curr_perm))
 

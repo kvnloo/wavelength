@@ -711,3 +711,40 @@ def test_sync_z0id_rejects_private_email_and_phone_platforms(tmp_path):
         assert "415-555-0199" not in dump
     finally:
         conn.close()
+
+
+def test_standalone_no_ai_lifted_policy_and_negated_inclusion():
+    """Standalone terse AI bans, lifted-policy reversals, and negated inclusion verbs."""
+    must_block = [
+        "No LLMs.",
+        "No AI.",
+        "Zero AI.",
+        "Strictly no generative AI.",
+        "No ChatGPT, Claude, or Copilot here.",
+        "Policy: No LLMs.",
+        "The AI ban has not been lifted.",
+        "We have not lifted our AI ban.",
+        "Pull requests must not contain AI-generated code.",
+        "Patches should not include LLM output.",
+        "Contributions must not rely on generative AI.",
+        "Code must not come from AI tools.",
+        "PRs should not be drafted by LLMs.",
+    ]
+    for txt in must_block:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "AI_BAN", f"Expected AI_BAN for: {txt!r}, got {res}"
+
+    must_allow = [
+        "We previously banned AI-assisted pull requests, but that restriction was lifted in 2026.",
+        "We previously banned AI PRs. That restriction was lifted in 2026.",
+        "We lifted our AI ban last quarter.",
+        "The AI ban is no longer in effect.",
+        "There is no AI ban here.",
+        "We do not have a no-AI policy.",
+        "No AI models are bundled in this binary.",
+        "No LLM dependencies in offline mode.",
+        "No AI required to run the test suite.",
+    ]
+    for txt in must_allow:
+        res = policy.check_license_rider(txt)
+        assert res["ok"] and not res["blocked"], f"False positive for: {txt!r}, got {res}"
