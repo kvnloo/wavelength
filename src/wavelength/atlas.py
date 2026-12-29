@@ -147,9 +147,22 @@ def _parse_json_list(raw: str | None) -> list[Any]:
         return []
 
 
-def export_atlas(conn: sqlite3.Connection, limit: int = 500) -> dict[str, Any]:
-    """Build a Radial Atlas document across repos, people, creators and opportunities."""
-    limit = max(1, min(int(limit), 2500))
+def export_atlas(
+    conn: sqlite3.Connection,
+    limit: int | None = 500,
+    *,
+    include_all_creators: bool = False,
+) -> dict[str, Any]:
+    """Build a Radial Atlas document across repos, people, creators and opportunities.
+
+    Passing ``limit=0`` or ``limit=None`` exports uncapped (up to 20,000 items).
+    Setting ``include_all_creators=True`` guarantees all creators/channels are retained.
+    """
+    max_cap = 20000
+    if limit is None or int(limit) <= 0:
+        effective_limit = max_cap
+    else:
+        effective_limit = max(1, min(int(limit), max_cap))
     now_iso = utcnow()
     today = now_iso[:10]
 
@@ -661,7 +674,14 @@ def export_atlas(conn: sqlite3.Connection, limit: int = 500) -> dict[str, Any]:
         })
 
     items.sort(key=lambda x: (-float(x["m"]["priority"]), x["id"]))
-    items = items[:limit]
+    if include_all_creators:
+        creator_items = [x for x in items if x["path"][0][0] == "creators"]
+        other_items = [x for x in items if x["path"][0][0] != "creators"]
+        remaining = max(0, effective_limit - len(creator_items))
+        items = creator_items[:max_cap] + other_items[:remaining]
+        items.sort(key=lambda x: (-float(x["m"]["priority"]), x["id"]))
+    else:
+        items = items[:effective_limit]
 
     present = {it["id"] for it in items}
     for it in items:

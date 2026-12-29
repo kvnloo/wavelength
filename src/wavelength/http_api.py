@@ -43,9 +43,18 @@ def _origin_ok(origin: str) -> bool:
     return p.scheme in {"http", "https"} and (p.hostname or "") in LOCAL_HOSTS | {"::1"}
 
 
-def _limit(qs: dict[str, list[str]], default: int, cap: int = 200) -> int:
+def _limit(
+    qs: dict[str, list[str]],
+    default: int,
+    cap: int = 200,
+    *,
+    allow_zero: bool = False,
+) -> int:
     try:
-        return max(1, min(int(qs.get("limit", [default])[0]), cap))
+        val = int(qs.get("limit", [default])[0])
+        if allow_zero and val <= 0:
+            return 0
+        return max(1, min(val, cap))
     except ValueError:
         return default
 
@@ -163,7 +172,11 @@ def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None =
                 return self._send(503, {"error": str(exc)})
             try:
                 if is_live_atlas:
-                    payload = atlas.export_atlas(conn, _limit(qs, 500, cap=2500))
+                    payload = atlas.export_atlas(
+                        conn,
+                        _limit(qs, 0, cap=20000, allow_zero=True),
+                        include_all_creators=qs.get("include_all_creators", ["1"])[0] != "0",
+                    )
                     return self._send(200, payload, {"Cache-Control": "no-store"})
                 self._send(*self._route_get(conn, url.path, qs))
             except Exception as exc:
@@ -183,7 +196,21 @@ def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None =
                     "atlas_enabled": atlas_root is not None,
                 }
             if path == "/api/v1/atlas":
-                return 200, atlas.export_atlas(conn, _limit(qs, 500, cap=2500))
+                return 200, atlas.export_atlas(
+                    conn,
+                    _limit(qs, 500, cap=20000, allow_zero=True),
+                    include_all_creators=qs.get("include_all_creators", ["0"])[0] == "1",
+                )
+            m = re.fullmatch(r"/api/v1/policy/([^/]+)", path)
+            if m:
+                plat = qs.get("platform", ["github"])[0]
+                eid = graph.resolve(conn, unquote(m.group(1)), platform=plat)
+                if eid is None:
+                    return 200, {"found": False, "allowed": False,
+                                 "can_dm": False, "blocked_by": "UNKNOWN_ENTITY"}
+                res = graph.check_contact_policy(conn, eid, project_tag=qs.get("project_tag", [""])[0])
+                res["found"] = True
+                return 200, res
             m = re.fullmatch(r"/api/v1/who/([^/]+)", path)
             if m:
                 return 200, graph.who(conn, unquote(m.group(1)), qs.get("platform", ["github"])[0])

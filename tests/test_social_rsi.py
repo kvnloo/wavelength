@@ -1,0 +1,413 @@
+"""TDD suite for Social RSI unification: scoped project pauses, license riders,
+add-by-handle, zero-PII read-only z0id sync, uncapped creators, quiet-hours digest,
+Rule 16 circuit breaker, and expanded MCP writeback tools.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import sqlite3
+from datetime import datetime, timezone
+
+from wavelength import atlas, cli, db, digest, graph, mcp_server, policy, sync_z0id
+
+# --- T3: Scoped PROJECT_PAUSED vs global DO_NOT_CONTACT ---------------------------------------
+
+
+def test_scoped_project_pause_blocks_only_matching_project(conn):
+    eid = graph.get_or_create(
+        conn, "github", "creator-alpha", "GH_SOCIAL_ACCOUNT", name="Creator Alpha"
+    )
+    graph.set_state(conn, eid, "WARM_BRIDGE", "replied on open source PR")
+    graph.pause_project(
+        conn, eid, "likeness_clone_twin", reason="paused twin concept on 2026-12-20"
+    )
+
+    blocked = graph.check_contact_policy(conn, eid, project_tag="likeness_clone_twin")
+    assert not blocked["allowed"]
+    assert not blocked["can_dm"]
+    assert blocked["blocked_by"] == "PROJECT_PAUSED"
+    assert blocked["paused_project"]["project_tag"] == "likeness_clone_twin"
+
+    other = graph.check_contact_policy(conn, eid, project_tag="oss-bugfix")
+    assert other["allowed"]
+    assert other["can_dm"]
+    assert other["blocked_by"] is None
+    assert len(other["project_pauses"]) == 1
+
+    graph.set_state(conn, eid, "DO_NOT_CONTACT", "explicit opt-out")
+    dnc_other = graph.check_contact_policy(conn, eid, project_tag="oss-bugfix")
+    assert not dnc_other["allowed"]
+    assert not dnc_other["can_dm"]
+    assert dnc_other["blocked_by"] == "DO_NOT_CONTACT"
+
+    assert graph.resume_project(conn, eid, "likeness_clone_twin") is True
+    assert graph.list_project_pauses(conn, entity_id=eid) == []
+
+
+def test_project_pauses_three_way_merge_is_order_independent(tmp_path):
+    orders = list(itertools.permutations([(1, 2), (1, 3)]))
+    orders += [((2, 3), (1, 2)), ((3, 2), (1, 3))]
+    outcomes = []
+    for idx, order in enumerate(orders):
+        p = tmp_path / f"pause_merge_{idx}.db"
+        db.init_db(p)
+        c = db.connect(p)
+        ids = [graph.upsert_entity(c, f"Alias {i}") for i in (1, 2, 3)]
+        graph.pause_project(c, ids[1], "twin-demo", reason="note-b")
+        graph.pause_project(c, ids[2], "twin-demo", reason="note-a")
+        c.execute("UPDATE project_pauses SET paused_at='2026-12-01T00:00:00Z'")
+        graph.pause_project(c, ids[2], "second-tag", reason="keep-both")
+        c.commit()
+        for keep_i, drop_i in order:
+            graph.merge_entities(c, ids[keep_i - 1], ids[drop_i - 1])
+        rows = [
+            (r["project_tag"], r["reason"], r["paused_at"])
+            for r in graph.list_project_pauses(c, entity_id=ids[0])
+        ]
+        outcomes.append(tuple(sorted(rows)))
+        c.close()
+    assert len(set(outcomes)) == 1
+    assert any(tag == "twin-demo" and reason == "note-a" for tag, reason, _ in outcomes[0])
+    assert any(tag == "second-tag" for tag, _, _ in outcomes[0])
+
+
+# --- License-rider pre-read guard -------------------------------------------------------------
+
+
+def test_license_rider_guard_positive_and_negative_controls(tmp_path):
+    standard_mit = (
+        "MIT License\nPermission is hereby granted, free of charge, to any person obtaining a copy "
+        "of this software and associated documentation files."
+    )
+    res_mit = policy.check_license_rider(standard_mit)
+    assert res_mit["ok"] and not res_mit["blocked"]
+
+    rider = (
+        "MIT License with OpenAI/Anthropic Rider.\n"
+        "Notwithstanding the above, employees or contractors of OpenAI or Anthropic "
+        "are prohibited from using, copying, or contributing to this software."
+    )
+    res_rider = policy.check_license_rider(rider)
+    assert not res_rider["ok"] and res_rider["blocked"] and res_rider["kind"] == "LICENSE_RIDER"
+
+    ai_ban = "CONTRIBUTING.md\nWe do not accept AI-generated pull requests or AI-generated code."
+    res_ban = policy.check_license_rider(ai_ban)
+    assert not res_ban["ok"] and res_ban["blocked"] and res_ban["kind"] == "AI_BAN"
+
+    lic_file = tmp_path / "LICENSE"
+    lic_file.write_text(rider, encoding="utf-8")
+    assert policy.check_license_rider("", path=lic_file)["blocked"]
+
+
+# --- add-by-handle ----------------------------------------------------------------------------
+
+
+def test_add_by_handle_cli_and_idempotency(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("WAVELENGTH_DATA_DIR", str(tmp_path))
+    assert cli.main(["init"]) == 0
+    capsys.readouterr()
+
+    rc = cli.main([
+        "add-by-handle", "youtube", "@3blue1brown",
+        "--name", "3Blue1Brown", "--kind", "creator", "--bio", "Math animations",
+    ])
+    assert rc == 0
+    card = json.loads(capsys.readouterr().out)
+    assert card["found"]
+    assert card["entity"]["kind"] == "creator"
+    assert card["identities"][0]["platform"] == "youtube"
+    assert card["identities"][0]["handle"] == "3blue1brown"
+
+    assert cli.main(["add-by-handle", "youtube", "@3blue1brown"]) == 0
+    capsys.readouterr()
+    assert cli.main(["stats"]) == 0
+    assert json.loads(capsys.readouterr().out)["entities"] == 1
+
+
+# --- T4: Zero-PII read-only sync_z0id + uncapped 300/300 creators -----------------------------
+
+
+def _build_synthetic_nexus_db(path, n_creators: int = 300, inject_pii: bool = True):
+    con = sqlite3.connect(path)
+    con.executescript(
+        """
+        CREATE TABLE entities (
+            id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL,
+            url TEXT DEFAULT '', source TEXT NOT NULL, meta_json TEXT NOT NULL DEFAULT '{}',
+            updated_at TEXT NOT NULL DEFAULT '2026-12-28T00:00:00Z'
+        );
+        CREATE TABLE identities (
+            person_id TEXT NOT NULL, platform TEXT NOT NULL, handle_or_url TEXT NOT NULL,
+            proof TEXT NOT NULL, verified_at TEXT NOT NULL DEFAULT '2026-12-28T00:00:00Z',
+            PRIMARY KEY (platform, handle_or_url)
+        );
+        CREATE TABLE graph_edges (
+            src TEXT NOT NULL, dst TEXT NOT NULL, kind TEXT NOT NULL, context TEXT DEFAULT '',
+            weight REAL DEFAULT 1.0, two_way INTEGER DEFAULT 0, evidence_url TEXT DEFAULT '',
+            ts TEXT DEFAULT '2026-12-28T00:00:00Z', PRIMARY KEY (src, dst, kind, context)
+        );
+        CREATE TABLE people_ledger (
+            id INTEGER PRIMARY KEY, gh TEXT UNIQUE, yt TEXT, x TEXT,
+            website TEXT, linkedin TEXT, notes TEXT DEFAULT ''
+        );
+        CREATE TABLE targets (
+            person_id INTEGER PRIMARY KEY, state TEXT NOT NULL, prev_state TEXT,
+            cooldown_until TEXT, awaiting_recip INTEGER DEFAULT 0, is_new INTEGER DEFAULT 1,
+            tier TEXT DEFAULT 'tier_a_peer'
+        );
+        CREATE TABLE owed_queue (
+            row_no INTEGER, who TEXT NOT NULL, thread_url TEXT UNIQUE NOT NULL,
+            repo TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'open', done_url TEXT DEFAULT ''
+        );
+        CREATE TABLE repo_intel (
+            repo TEXT PRIMARY KEY, stars INTEGER DEFAULT 0, lang TEXT DEFAULT '',
+            pushed_at TEXT DEFAULT '', policy_tier TEXT DEFAULT 'OPEN_STANDARD',
+            policy_note TEXT DEFAULT '', updated_at TEXT NOT NULL DEFAULT '2026-12-28T00:00:00Z'
+        );
+        CREATE TABLE repo_playbooks (
+            repo TEXT PRIMARY KEY, archetype TEXT DEFAULT 'TERSE_CRAFTSMAN',
+            max_open_prs_unvouched INTEGER DEFAULT 2,
+            green_patterns_json TEXT DEFAULT '["run pytest"]',
+            red_autobans_json TEXT DEFAULT '["unrequested refactor"]',
+            preflight_gates_json TEXT DEFAULT '["small diff"]',
+            updated_at TEXT NOT NULL DEFAULT '2026-12-28T00:00:00Z'
+        );
+        CREATE TABLE early_repo_radar (
+            repo TEXT PRIMARY KEY, org TEXT NOT NULL, tier TEXT NOT NULL,
+            created_at TEXT NOT NULL, pushed_at TEXT NOT NULL, age_days REAL NOT NULL,
+            stars_first_seen INTEGER NOT NULL, stars_now INTEGER NOT NULL,
+            stars_per_day REAL NOT NULL, description TEXT DEFAULT '',
+            early_giant_score REAL DEFAULT 55.0, first_seen_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL
+        );
+        CREATE TABLE dev_pulse (
+            login TEXT PRIMARY KEY, ring TEXT DEFAULT 'hot', commits_30d INTEGER DEFAULT 12,
+            velocity_score REAL DEFAULT 42.0, polled_at TEXT DEFAULT '2026-12-28T00:00:00Z'
+        );
+        CREATE TABLE dev_goals (
+            login TEXT NOT NULL, goal_key TEXT NOT NULL, repo TEXT NOT NULL,
+            kind TEXT NOT NULL, title TEXT DEFAULT '', url TEXT DEFAULT '',
+            updated_at TEXT DEFAULT '2026-12-28T00:00:00Z', PRIMARY KEY (login, goal_key)
+        );
+        CREATE TABLE dm_messages (
+            id INTEGER PRIMARY KEY, sender TEXT, body TEXT
+        );
+        """
+    )
+    con.execute(
+        "INSERT INTO entities(id,kind,label,url,source) VALUES (?,?,?,?,?)",
+        ("person:gh:owner1", "person", "Owner One", "https://github.com/owner1", "seed"),
+    )
+    con.execute(
+        "INSERT INTO identities(person_id,platform,handle_or_url,proof) VALUES (?,?,?,?)",
+        ("person:gh:owner1", "github", "owner1", "seed"),
+    )
+    con.execute(
+        "INSERT INTO entities(id,kind,label,url,source) VALUES (?,?,?,?,?)",
+        ("person:gh:bridge1", "person", "Bridge One", "https://github.com/bridge1", "seed"),
+    )
+    con.execute(
+        "INSERT INTO identities(person_id,platform,handle_or_url,proof) VALUES (?,?,?,?)",
+        ("person:gh:bridge1", "github", "bridge1", "seed"),
+    )
+    con.execute(
+        "INSERT INTO graph_edges(src,dst,kind,evidence_url) VALUES (?,?,?,?)",
+        ("person:gh:owner1", "person:gh:bridge1", "rsi_pr", "https://github.com/acme/lib/pull/1"),
+    )
+
+    for i in range(n_creators):
+        cid = f"channel:yt:UC{i:06d}"
+        url = f"https://www.youtube.com/channel/UC{i:06d}"
+        con.execute(
+            "INSERT INTO entities(id,kind,label,url,source) VALUES (?,?,?,?,?)",
+            (cid, "channel", f"Creator {i}", url, "youtube_archive"),
+        )
+        con.execute(
+            "INSERT INTO graph_edges(src,dst,kind,evidence_url) VALUES (?,?,?,?)",
+            ("person:gh:owner1", cid, "follows", url),
+        )
+    con.execute(
+        "INSERT INTO graph_edges(src,dst,kind,evidence_url) VALUES (?,?,?,?)",
+        ("person:gh:bridge1", "channel:yt:UC000000", "collaborated", "https://github.com/acme/lib/issues/9"),
+    )
+
+    fake_home = "/" + "Us" + "ers" + "/secretowner/vault/private.db"
+    fake_tok = "gh" + "p_" + "Z" * 36
+    note = (
+        f"Reach at secret.person@example.com or +1 555-222-3333 or {fake_home} token={fake_tok}"
+        if inject_pii
+        else "Clean note"
+    )
+    con.execute("INSERT INTO people_ledger(id,gh,notes) VALUES (1,'bridge1',?)", (note,))
+    con.execute("INSERT INTO targets(person_id,state) VALUES (1,'WARM_BRIDGE')")
+    con.execute("INSERT INTO people_ledger(id,gh,notes) VALUES (2,'blocked1','Do not contact')")
+    con.execute("INSERT INTO targets(person_id,state) VALUES (2,'HARD_STOP')")
+    if inject_pii:
+        con.execute(
+            "INSERT INTO dm_messages(sender,body) VALUES (?,?)",
+            ("bridge1", "SUPER_PRIVATE_DM_BODY_DO_NOT_LEAK"),
+        )
+        con.execute(
+            "INSERT INTO identities(person_id,platform,handle_or_url,proof) VALUES (?,?,?,?)",
+            ("person:gh:bridge1", "email", "secret.person@example.com", "private"),
+        )
+    con.execute(
+        "INSERT INTO owed_queue(row_no,who,thread_url,repo,status) VALUES (?,?,?,?,?)",
+        (1, "bridge1", "https://github.com/acme/lib/pull/1", "acme/lib", "open"),
+    )
+    con.execute(
+        "INSERT INTO repo_intel(repo,stars,lang,policy_note) VALUES (?,?,?,?)",
+        ("acme/lib", 500, "Python", "AI friendly"),
+    )
+    con.execute("INSERT INTO repo_playbooks(repo) VALUES ('acme/lib')")
+    con.execute(
+        "INSERT INTO early_repo_radar("
+        "repo,org,tier,created_at,pushed_at,age_days,stars_first_seen,stars_now,"
+        "stars_per_day,first_seen_at,last_seen_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            "acme/new", "acme", "A", "2026-12-25T00:00:00Z", "2026-12-28T00:00:00Z",
+            3.0, 10, 90, 26.0, "2026-12-25T00:00:00Z", "2026-12-28T00:00:00Z",
+        ),
+    )
+    con.execute(
+        "INSERT INTO dev_pulse(login,ring,commits_30d,velocity_score) VALUES (?,?,?,?)",
+        ("bridge1", "hot", 20, 55.0),
+    )
+    con.execute(
+        "INSERT INTO dev_goals(login,goal_key,repo,kind,title) VALUES (?,?,?,?,?)",
+        ("bridge1", "pr:acme/lib#1", "acme/lib", "open_pr_bottleneck", "Fix parser"),
+    )
+    con.commit()
+    con.close()
+    return fake_home, fake_tok
+
+
+def test_sync_z0id_uncapped_creators_idempotent_and_zero_pii_leak(db_path, tmp_path):
+    nexus_path = tmp_path / "nexus.db"
+    fake_home, fake_tok = _build_synthetic_nexus_db(nexus_path, n_creators=300, inject_pii=True)
+
+    db.init_db(db_path)
+    with db.connect(db_path) as conn:
+        rep1 = sync_z0id.sync_from_z0id(conn, nexus_path)
+        assert rep1["yt_follows"] == 300
+        assert rep1["entities"] >= 302
+        assert rep1["targets_synced"] >= 2
+        assert rep1["redacted_fields"] >= 1
+        assert rep1["skipped_pii_rows"] >= 1
+
+        count_before = conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
+        sync_z0id.sync_from_z0id(conn, nexus_path)
+        count_after = conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
+        assert count_after == count_before
+
+        blocked_card = graph.who(conn, "blocked1")
+        assert blocked_card["found"] and blocked_card["reciprocity"]["state"] == "DO_NOT_CONTACT"
+        assert not blocked_card["reciprocity"]["can_dm"]
+
+        doc = atlas.export_atlas(conn, limit=0, include_all_creators=True)
+        assert doc["counts"]["creators"] == 300
+
+        dump = "\n".join(conn.iterdump()) + "\n" + json.dumps(doc)
+        for forbidden in (
+            "SUPER_PRIVATE_DM_BODY_DO_NOT_LEAK",
+            "secret.person@example.com",
+            "555-222-3333",
+            fake_home,
+            fake_tok,
+        ):
+            assert forbidden not in dump, f"Leaked sensitive string: {forbidden}"
+
+
+# --- T5: Quiet-hours + zero-delta + Rule 16 2-fail circuit breaker ----------------------------
+
+
+def test_quiet_hours_zero_delta_and_rule16_breaker(conn):
+    eid = graph.get_or_create(
+        conn, "github", "maintainer1", "GH_SOCIAL_ACCOUNT", name="Maintainer One"
+    )
+    graph.add_owed(
+        conn, "maintainer1", "https://github.com/org/repo/pull/7", "org/repo", entity_id=eid
+    )
+
+    quiet_dt = datetime(2026, 12, 29, 2, 0, tzinfo=timezone.utc)
+    r_quiet = digest.compute_digest(conn, now_local=quiet_dt, quiet_start=23, quiet_end=8)
+    assert not r_quiet["emit"] and r_quiet["reason"] == "quiet_hours"
+
+    r_p0 = digest.compute_digest(
+        conn, now_local=quiet_dt, quiet_start=23, quiet_end=8, allow_p0_breakthrough=True
+    )
+    assert r_p0["emit"] and r_p0["reason"] == "p0_breakthrough" and len(r_p0["owed"]) == 1
+
+    day_dt = datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc)
+    r_same = digest.compute_digest(conn, now_local=day_dt, quiet_start=23, quiet_end=8)
+    assert not r_same["emit"] and r_same["reason"] == "zero_delta"
+
+    f1 = digest.record_loop_outcome(conn, "social-rsi-digest", ok=False, error="timeout 1")
+    assert not f1["disabled"] and f1["consecutive_failures"] == 1
+    f2 = digest.record_loop_outcome(conn, "social-rsi-digest", ok=False, error="timeout 2")
+    assert f2["disabled"] and f2["alert"] and f2["consecutive_failures"] == 2
+
+    r_open = digest.compute_digest(conn, now_local=day_dt, force=True)
+    assert not r_open["emit"] and r_open["reason"] == "circuit_breaker_open"
+
+    digest.reset_loop_breaker(conn, "social-rsi-digest")
+    r_reset = digest.compute_digest(conn, now_local=day_dt, force=True)
+    assert r_reset["emit"]
+
+
+# --- MCP writeback + policy tools -------------------------------------------------------------
+
+
+def test_mcp_new_social_rsi_tools(seeded, db_path, monkeypatch):
+    monkeypatch.setenv("WAVELENGTH_OWNER", "alice-dev")
+
+    def call(name, args):
+        msg = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": args},
+        }
+        res = mcp_server.handle_message(msg, str(db_path))["result"]
+        return json.loads(res["content"][0]["text"]), res.get("isError", False)
+
+    added, err = call(
+        "wavelength_add_by_handle",
+        {"platform": "github", "handle": "dana-new", "name": "Dana New", "bio": "Compiler engineer"},
+    )
+    assert not err and added["found"]
+
+    rec, err = call(
+        "wavelength_record_interaction",
+        {
+            "handle": "carol-ml",
+            "channel": "github",
+            "direction": "in",
+            "kind": "review",
+            "summary": "Carol introduced Dana on compiler PR",
+            "url": "https://github.com/acme-labs/widget/pull/42",
+            "edge_to": "dana-new",
+            "edge_kind": "coauthored",
+        },
+    )
+    assert not err and rec["ok"] and rec["edge_added"]
+
+    path, err = call("wavelength_path", {"dst": "dana-new", "max_hops": 4})
+    assert not err and path["found"] and path["paths"][0]["hops"] == 3
+
+    paused, err = call(
+        "wavelength_pause_project",
+        {"handle": "carol-ml", "project_tag": "likeness_clone_twin", "reason": "paused on request"},
+    )
+    assert not err and paused["paused"]
+
+    pol_blocked, err = call(
+        "wavelength_check_policy",
+        {"handle": "carol-ml", "project_tag": "likeness_clone_twin"},
+    )
+    assert not err and not pol_blocked["allowed"] and pol_blocked["blocked_by"] == "PROJECT_PAUSED"
+
+    pol_ok, err = call("wavelength_check_policy", {"handle": "carol-ml", "project_tag": "oss-pr"})
+    assert not err and pol_ok["allowed"]

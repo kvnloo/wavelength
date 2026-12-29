@@ -1,4 +1,4 @@
--- Wavelength schema v1. Metadata only: raw message bodies are never stored.
+-- Wavelength schema v2. Metadata only: raw message bodies are never stored.
 
 CREATE TABLE IF NOT EXISTS schema_meta (
     key   TEXT PRIMARY KEY,
@@ -189,3 +189,27 @@ CREATE TABLE IF NOT EXISTS http_etags (
     etag       TEXT NOT NULL,
     fetched_at TEXT NOT NULL
 );
+
+-- Scoped per-project pause (distinct from global DO_NOT_CONTACT).
+CREATE TABLE IF NOT EXISTS project_pauses (
+    entity_id   INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+    project_tag TEXT NOT NULL CHECK (length(trim(project_tag)) > 0),
+    reason      TEXT NOT NULL DEFAULT '',
+    paused_at   TEXT NOT NULL,
+    PRIMARY KEY (entity_id, project_tag)
+);
+CREATE INDEX IF NOT EXISTS idx_project_pauses_tag ON project_pauses(project_tag);
+
+-- Event-driven digest watermarks and Rule 16 circuit-breaker state.
+CREATE TABLE IF NOT EXISTS digest_state (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- Stable external source-key -> entity_id mapping for idempotent derived syncs.
+CREATE TABLE IF NOT EXISTS sync_map (
+    source_key TEXT PRIMARY KEY,
+    entity_id  INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_sync_map_entity ON sync_map(entity_id);

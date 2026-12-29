@@ -101,6 +101,25 @@ def merge_entities(conn: sqlite3.Connection, keep: int, drop: int) -> None:
             conn.execute("UPDATE targets SET entity_id=? WHERE entity_id=?", (keep, drop))
         elif target:
             conn.execute("DELETE FROM targets WHERE entity_id=?", (drop,))
+        # Associative content-defined merge of scoped project_pauses (order-independent).
+        pause_rows = conn.execute(
+            "SELECT project_tag, reason, paused_at FROM project_pauses WHERE entity_id IN (?, ?) "
+            "ORDER BY project_tag ASC, paused_at DESC, "
+            "CASE WHEN trim(reason) = '' THEN 1 ELSE 0 END ASC, reason ASC",
+            (keep, drop),
+        ).fetchall()
+        winners: dict[str, tuple[str, str]] = {}
+        for pr in pause_rows:
+            tag = pr["project_tag"]
+            if tag not in winners:
+                winners[tag] = (pr["reason"], pr["paused_at"])
+        conn.execute("DELETE FROM project_pauses WHERE entity_id IN (?, ?)", (keep, drop))
+        for tag, (reason, paused_at) in winners.items():
+            conn.execute(
+                "INSERT INTO project_pauses(entity_id, project_tag, reason, paused_at) VALUES (?,?,?,?)",
+                (keep, tag, reason, paused_at),
+            )
+        conn.execute("UPDATE sync_map SET entity_id=? WHERE entity_id=?", (keep, drop))
         conn.execute("DELETE FROM entities WHERE id=?", (drop,))
         _refresh_aliases(conn, keep)
 
@@ -167,7 +186,8 @@ def resolve(conn: sqlite3.Connection, ref: str, platform: str = "github") -> int
     if ref.startswith("#") and ref[1:].isdigit():
         return int(ref[1:]) if get_entity(conn, int(ref[1:])) else None
     if ":" in ref and ref.split(":", 1)[0].lower() in {
-            "github", "x", "linkedin", "youtube", "bluesky", "mastodon", "feed", "web", "email"}:
+            "github", "x", "linkedin", "youtube", "bluesky", "mastodon", "feed", "web", "email",
+            "huggingface", "discord", "codeberg", "website", "channel", "repo"}:
         p, h = ref.split(":", 1)
         return find_entity(conn, p, h)
     found = find_entity(conn, platform, ref)
@@ -425,5 +445,173 @@ def who(conn: sqlite3.Connection, handle: str, platform: str = "github") -> dict
         "SELECT repo, thread_url, who, status FROM owed_queue WHERE entity_id=? AND status='open'"
         " ORDER BY created_at DESC", (eid,))]
     return {"found": True, "entity": get_entity(conn, eid), "identities": idents,
-            "reciprocity": check_reciprocity(conn, eid), "warm_paths": paths,
-            "active_repos": repos, "owed_threads": owed}
+            "reciprocity": check_reciprocity(conn, eid),
+            "project_pauses": list_project_pauses(conn, entity_id=eid),
+            "warm_paths": paths, "active_repos": repos, "owed_threads": owed}
+
+
+# --- scoped project pauses & policy checks --------------------------------------------------
+
+def norm_project_tag(project_tag: str) -> str:
+    tag = re.sub(r"[^a-z0-9_-]+", "-", str(project_tag or "").strip().lower()).strip("-")
+    if not tag:
+        raise ValueError("project_tag must not be empty")
+    return tag
+
+
+def pause_project(
+    conn: sqlite3.Connection,
+    entity_id: int,
+    project_tag: str,
+    reason: str = "",
+) -> dict[str, Any]:
+    """Pause a single project/idea with ``entity_id`` without globally blocking other work."""
+    tag = norm_project_tag(project_tag)
+    now = utcnow()
+    clean_reason = str(reason or "").strip()[:SUMMARY_MAX]
+    with conn:
+        conn.execute(
+            "INSERT INTO project_pauses(entity_id, project_tag, reason, paused_at) VALUES (?,?,?,?) "
+            "ON CONFLICT(entity_id, project_tag) DO UPDATE SET "
+            "reason=excluded.reason, paused_at=excluded.paused_at",
+            (entity_id, tag, clean_reason, now),
+        )
+    return {
+        "entity_id": entity_id,
+        "project_tag": tag,
+        "paused": True,
+        "reason": clean_reason,
+        "paused_at": now,
+    }
+
+
+def resume_project(conn: sqlite3.Connection, entity_id: int, project_tag: str) -> bool:
+    """Clear a scoped project pause. Returns True if a pause existed."""
+    tag = norm_project_tag(project_tag)
+    with conn:
+        cur = conn.execute(
+            "DELETE FROM project_pauses WHERE entity_id=? AND project_tag=?",
+            (entity_id, tag),
+        )
+    return cur.rowcount > 0
+
+
+def list_project_pauses(conn: sqlite3.Connection, entity_id: int | None = None) -> list[dict[str, Any]]:
+    if entity_id is not None:
+        rows = conn.execute(
+            "SELECT entity_id, project_tag, reason, paused_at FROM project_pauses "
+            "WHERE entity_id=? ORDER BY project_tag",
+            (entity_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT entity_id, project_tag, reason, paused_at FROM project_pauses "
+            "ORDER BY paused_at DESC, entity_id, project_tag"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def check_contact_policy(
+    conn: sqlite3.Connection,
+    entity_id: int,
+    *,
+    project_tag: str = "",
+) -> dict[str, Any]:
+    """Evaluate global reciprocity AND scoped project pauses for ``entity_id``."""
+    recip = check_reciprocity(conn, entity_id)
+    pauses = list_project_pauses(conn, entity_id=entity_id)
+    norm_tag = norm_project_tag(project_tag) if str(project_tag or "").strip() else ""
+    matched = next((p for p in pauses if p["project_tag"] == norm_tag), None) if norm_tag else None
+
+    if recip["state"] == "DO_NOT_CONTACT":
+        return {
+            "entity_id": entity_id,
+            "project_tag": norm_tag,
+            "allowed": False,
+            "can_dm": False,
+            "blocked_by": "DO_NOT_CONTACT",
+            "reason": recip["reason"],
+            "reciprocity": recip,
+            "paused_project": matched,
+            "project_pauses": pauses,
+        }
+
+    if matched is not None:
+        return {
+            "entity_id": entity_id,
+            "project_tag": norm_tag,
+            "allowed": False,
+            "can_dm": False,
+            "blocked_by": "PROJECT_PAUSED",
+            "reason": matched["reason"] or f"project {norm_tag!r} is paused for this collaborator",
+            "reciprocity": recip,
+            "paused_project": matched,
+            "project_pauses": pauses,
+        }
+
+    if recip["state"] in ("COOLDOWN_30D", "AWAITING_RECIP"):
+        return {
+            "entity_id": entity_id,
+            "project_tag": norm_tag,
+            "allowed": False,
+            "can_dm": False,
+            "blocked_by": recip["state"],
+            "reason": recip["reason"],
+            "reciprocity": recip,
+            "paused_project": None,
+            "project_pauses": pauses,
+        }
+
+    return {
+        "entity_id": entity_id,
+        "project_tag": norm_tag,
+        "allowed": True,
+        "can_dm": bool(recip["can_dm"]),
+        "blocked_by": None,
+        "reason": recip["reason"],
+        "reciprocity": recip,
+        "paused_project": None,
+        "project_pauses": pauses,
+    }
+
+
+def add_by_handle(
+    conn: sqlite3.Connection,
+    platform: str,
+    handle: str,
+    *,
+    name: str = "",
+    kind: str = "person",
+    bio: str = "",
+    url: str = "",
+    proof: str = "MANUAL_HANDLE_ENTRY",
+    confidence: float = 0.75,
+) -> dict[str, Any]:
+    """Idempotently add or resolve an entity by ``platform:handle`` and return its card."""
+    p = platform.strip().lower()
+    h = norm_handle(handle)
+    if not p or not h:
+        raise ValueError("platform and handle are required")
+    eid = get_or_create(
+        conn,
+        p,
+        h,
+        proof=proof or "MANUAL_HANDLE_ENTRY",
+        name=name or h,
+        kind=kind or "person",
+        confidence=confidence,
+        url=url,
+        bio=bio,
+    )
+    if name or kind or bio or url:
+        ent = get_entity(conn, eid)
+        if ent is not None:
+            upsert_entity(
+                conn,
+                name or ent["name"],
+                kind=kind or ent["kind"],
+                bio=bio,
+                url=url,
+                entity_id=eid,
+            )
+    return who(conn, h, p)
