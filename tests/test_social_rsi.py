@@ -748,3 +748,31 @@ def test_standalone_no_ai_lifted_policy_and_negated_inclusion():
     for txt in must_allow:
         res = policy.check_license_rider(txt)
         assert res["ok"] and not res["blocked"], f"False positive for: {txt!r}, got {res}"
+
+
+def test_soft_imperative_infinitive_passive_and_llm_bans_with_guards():
+    must_block = [
+        "Please avoid submitting code drafted by ChatGPT.",
+        "We ask contributors not to submit AI-generated PRs.",
+        "We ask that you not use AI to write patches.",
+        "Please abstain from using LLMs for PRs.",
+        "AI patches are unwelcome and will be declined.",
+        "We no longer accept pull requests written by large language models.",
+        "We have a strict policy against AI-generated pull requests.",
+    ]
+    for txt in must_block:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "AI_BAN", f"Expected AI_BAN for: {txt!r}, got {res}"
+
+    must_allow = [
+        "Maintainers avoid using AI for PR review.",
+        "We no longer use AI to review pull requests.",
+        "No Claude API key is required to contribute.",
+        "Do not submit AI code unless you have read and understood every line.",
+        "Blindly pasting ChatGPT output is not allowed.",
+        "Unvetted AI PRs will be closed.",
+        "We do not have a policy against AI-assisted pull requests.",
+    ]
+    for txt in must_allow:
+        res = policy.check_license_rider(txt)
+        assert res["ok"] and not res["blocked"], f"False positive for: {txt!r}, got {res}"

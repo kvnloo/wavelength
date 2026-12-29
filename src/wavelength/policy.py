@@ -115,15 +115,15 @@ _PROJECT_SELF_REF_RE = re.compile(
 )
 
 _MAINTAINER_TOOLING_NOTE_RE = re.compile(
-    r"\b(?:we|maintainers?)\s+(?:do\s+not|don't|never|will\s+not|won't)\s+use\s+"
-    r"(?:ai|a\.i\.|llms?|bots?|automated\s+tools?|coding\s+agents?)\s+"
+    r"\b(?:we|maintainers?)\s+(?:do\s+not|don't|never|will\s+not|won't|no\s+longer|avoid(?:s|ing)?)\s+(?:use|using)\s+"
+    r"(?:ai|a\.i\.|llms?|large\s+language\s+models?|bots?|automated\s+tools?|coding\s+agents?)\s+"
     r"(?:to|for)\s+(?:(?:issue|pr|pull\s+request|code)\s+)?(?:review|triag|moderat|screen|label|summariz|grade|rank|merge|respond)\w*",
     re.I,
 )
 
 _AI_ACTOR_RE = re.compile(
     r"\b(?:"
-    r"ai|a\.i\.|llms?|gen[\s-]?ai|generative\s+ai|artificial\s+intelligence|non[\s-]+human|"
+    r"ai|a\.i\.|llms?|large\s+language\s+models?|gen[\s-]?ai|generative\s+ai|artificial\s+intelligence|non[\s-]+human|"
     r"chatgpt|gpt[\s-]?\d*(?:\.\d+)?|claude|copilot|github\s+copilot|cursor|codex|gemini|aider|devin|windsurf|cody|tabnine|"
     r"(?:ai|llm|coding|automated|autonomous)[\s-]+(?:agents?|bots?|assistants?|tools?|models?)|"
     r"agents?\s*/\s*bots?|bots?\s*/\s*agents?|agents?\s+(?:and|or)\s+bots?|bots?\s+(?:and|or)\s+agents?|"
@@ -160,7 +160,7 @@ _POLICY_WORD_RE = re.compile(
 )
 
 _STANDALONE_AI_TERM = (
-    r"(?:ai|a\.i\.|llms?|gen[\s-]?ai|generative\s+ai|artificial\s+intelligence|"
+    r"(?:ai|a\.i\.|llms?|large\s+language\s+models?|gen[\s-]?ai|generative\s+ai|artificial\s+intelligence|"
     r"chatgpt|gpt[\s-]?\d*(?:\.\d+)?|claude|copilot|github\s+copilot|cursor|codex|"
     r"gemini|aider|devin|windsurf|cody|tabnine|coding\s+agents?|ai\s+agents?|ai\s+tools?)"
 )
@@ -205,7 +205,7 @@ _DOUBLE_NEG_BAN_RE = re.compile(
     r"(?:have\s+a\s+)?"
     r"(?:ban(?:ning|ned)?|prohibit(?:ing|ed)?|forbid(?:ding|den)?|reject(?:ing|ed)?|"
     r"disallow(?:ing|ed)?|block(?:ing|ed)?|refus(?:e|ing|ed)|bar(?:ring|red)?|exclud(?:e|ing|ed)|"
-    r"say(?:ing)?\s+no(?:\s+to)?|rule\s+against|"
+    r"say(?:ing)?\s+no(?:\s+to)?|(?:policy|rule|stance)\s+against|"
     r"(?:no|zero|anti)[\s-]+(?:ai|a\.i\.|llms?)\s+(?:policy|rule|stance))"
     r"|no\s+(?:(?:ai|a\.i\.|llms?|gen[\s-]?ai)[\s-]+)?(?:ban|prohibition|restriction)"
     r")\b",
@@ -221,12 +221,12 @@ _SUMMARY_DISMISSAL_RE = re.compile(
 _CONDITIONAL_QUALIFIER_RE = re.compile(
     r"\b(?:"
     r"undisclosed|unreviewed|untested|unverified|unattributed|unlabel(?:ed|led)|unexplained|"
-    r"low[\s-]+effort|drive[\s-]+by|unsupervised|unchecked|blind|"
-    r"without\s+(?:[a-z-]+\s+){0,2}"
-    r"(?:disclos\w+|review\w*|test\w*|verif\w*|understand\w*|attribut\w*)|"
-    r"unless\s+(?:[a-z'-]+\s+){0,5}"
-    r"(?:disclos\w+|review\w*|test\w*|verif\w*|understand\w*|attribut\w*)|"
-    r"if\s+(?:not\s+|un)(?:disclos\w+|review\w*|test\w*|verif\w*)"
+    r"low[\s-]+effort|drive[\s-]+by|unsupervised|unchecked|blind(?:ly)?|unvetted|unedited|"
+    r"without\s+(?:[a-z'-]+\s+){0,3}"
+    r"(?:disclos\w+|review\w*|test\w*|verif\w*|understand\w*|attribut\w*|check\w*|validat\w*|inspect\w*|audit\w*)|"
+    r"unless\s+(?:[a-z'-]+\s+){0,7}"
+    r"(?:disclos\w+|review\w*|test\w*|verif\w*|underst(?:and\w*|ood)|attribut\w*|check\w*|validat\w*|inspect\w*|audit\w*)|"
+    r"if\s+(?:not\s+|un)(?:disclos\w+|review\w*|test\w*|verif\w*|check\w*|validat\w*|vetted)"
     r")\b",
     re.I,
 )
@@ -249,8 +249,8 @@ _IMPLICIT_CONTRIB_AI_RE = re.compile(
 
 _NOT_REQUIRED_AI_RE = re.compile(
     r"\b(?:no|zero)\s+(?:[a-z0-9/\x27.-]+\s+){0,2}"
-    r"(?:ai|a\.i\.|llms?|gen[\s-]?ai|chatgpt|claude|copilot|cursor|gemini)\s+"
-    r"(?:[a-z0-9/\x27.-]+\s+){0,2}(?:required|needed|necessary|mandatory)\b",
+    r"(?:ai|a\.i\.|llms?|large\s+language\s+models?|gen[\s-]?ai|chatgpt|claude|copilot|cursor|gemini)\s+"
+    r"(?:[a-z0-9/\x27.-]+\s+){0,3}(?:(?:is|are)\s+)?(?:required|needed|necessary|mandatory)\b",
     re.I,
 )
 
@@ -286,7 +286,7 @@ _DIRECT_NO_AI_RE = re.compile(
     r"\b(?:"
     r"(?:strictly\s+)?(?:no|zero)\s+(?:more\s+)?(?:tolerance\s+for\s+)?"
     r"(?:[a-z0-9/'.-]+\s+){0,4}"
-    r"(?:ai|a\.i\.|llms?|gen[\s-]?ai|generative\s+ai|artificial\s+intelligence|non[\s-]+human|"
+    r"(?:ai|a\.i\.|llms?|large\s+language\s+models?|gen[\s-]?ai|generative\s+ai|artificial\s+intelligence|non[\s-]+human|"
     r"chatgpt|gpt[\s-]?\d*(?:\.\d+)?|claude|copilot|cursor|codex|gemini|aider|devin|windsurf|"
     r"machine[\s-]|bot[\s-]|vibe[\s-]*cod|agentic|agents?\s*/\s*bots?|bots?\s*/\s*agents?|coding\s+agents?)"
     r"|(?:no|zero|anti)[\s-]+(?:ai|a\.i\.|llms?|gen[\s-]?ai|bots?)\b"
@@ -298,12 +298,13 @@ _DIRECT_NO_AI_RE = re.compile(
 _NEGATED_VERB_RE = re.compile(
     r"\b(?:"
     r"(?:do\s+not|don't|does\s+not|doesn't|will\s+not|won't|cannot|can't|may\s+not|"
-    r"must\s+not|should\s+not|shouldn't|are\s+not|aren't|is\s+not|isn't|never)\s+"
+    r"must\s+not|should\s+not|shouldn't|are\s+not|aren't|is\s+not|isn't|never|no\s+longer)\s+"
     r"(?:ever\s+|currently\s+|generally\s+|strictly\s+)?"
     r"(?:"
     r"accept(?:ing|ed)?|allow(?:ing|ed)?|welcome(?:ing|d)?|merge(?:ing|d)?|permit(?:ting|ted)?|"
     r"tolerate(?:ing|d)?|want|entertain|review(?:ing|ed)?|take|receive|"
     r"submit(?:ting)?|open(?:ing)?|send(?:ing)?|file|filing|post(?:ing)?|contribut(?:e|ing)|"
+    r"creat(?:e|ing)|rais(?:e|ing)|past(?:e|ing)|draft(?:ing)?|"
     r"use|using|write|writing|generat(?:e|ing)|author(?:ing)?|"
     r"contain(?:ing)?|includ(?:e|ing)|involv(?:e|ing)|rely(?:ing)?\s+on|depend(?:ing)?\s+on|"
     r"come\s+from|originat(?:e|ing)\s+from|"
@@ -311,6 +312,8 @@ _NEGATED_VERB_RE = re.compile(
     r"drafted|built|developed|composed|prepared|sourced|derived|"
     r"opened|filed|merged|accepted|allowed|permitted|tolerated|reviewed|considered|used)"
     r")"
+    r"|not\s+to\s+(?:accept|allow|merge|permit|submit|open|send|file|post|contribut|use|write|generat|author|creat|rais|past|draft|rely\s+on)\w*"
+    r"|that\s+(?:you|contributors?)\s+not\s+(?:submit|open|send|file|post|contribut|use|write|generat|author|creat|rais|past|draft|rely\s+on)\w*"
     r"|not\s+(?:accepted|allowed|permitted|welcome|tolerated|wanted|merged|eligible)"
     r")\b",
     re.I,
@@ -319,14 +322,17 @@ _NEGATED_VERB_RE = re.compile(
 _BAN_VERB_RE = re.compile(
     r"\b(?:"
     r"ban(?:s|ned|ning)?|prohibit(?:s|ed|ing)?|forbid(?:s|den|ding)?|reject(?:s|ed|ing)?|"
-    r"disallow(?:s|ed|ing)?|refus(?:e|es|ed|ing)|bar(?:s|red|ring)?|exclud(?:e|es|ed|ing)|"
-    r"unacceptable|ineligible|off[\s-]+limits|"
+    r"disallow(?:s|ed|ing)?|refus(?:e|es|ed|ing)|declin(?:e|es|ed|ing)|bar(?:s|red|ring)?|exclud(?:e|es|ed|ing)|"
+    r"unacceptable|unwelcome|ineligible|off[\s-]+limits|"
     r"auto[\s-]*(?:clos(?:e|ed|ing)|reject(?:ed|ing)?)|automatically\s+(?:clos(?:e|ed|ing)|reject(?:ed|ing)?)|"
-    r"(?:will\s+be|are|is)\s+(?:immediately\s+|strictly\s+|promptly\s+|instantly\s+)?(?:closed|rejected)|"
-    r"(?:will|we)\s+(?:immediately\s+|automatically\s+|instantly\s+)?(?:close|reject)\b|"
+    r"(?:will\s+be|are|is)\s+(?:immediately\s+|strictly\s+|promptly\s+|instantly\s+|automatically\s+)?(?:closed|rejected|declined|discarded|deleted|ignored)|"
+    r"(?:will|we)\s+(?:immediately\s+|automatically\s+|instantly\s+|promptly\s+)?(?:close|reject|decline|discard|delete)\b|"
     r"closed\s+(?:without\s+review|on\s+sight)|"
-    r"refrain\s+from(?:\s+(?:submitting|sending|opening|using|posting|contributing))?|"
-    r"stop\s+(?:submitting|sending|opening|posting|filing|using)|"
+    r"avoid(?:s|ed|ing)?\s+(?:submitting|sending|opening|posting|filing|using|contributing|creating|raising|pasting)|"
+    r"abstain(?:s|ed|ing)?\s+from|"
+    r"refrain\s+from(?:\s+(?:submitting|sending|opening|using|posting|contributing|creating|raising|pasting))?|"
+    r"stop\s+(?:submitting|sending|opening|posting|filing|using|creating|raising|pasting)|"
+    r"(?:policy|rule|stance)\s+against|"
     r"(?:keep|leave)\s+(?:[a-z0-9/.\s-]{1,30})\s+out\s+of|"
     r"zero\s+tolerance"
     r")\b",
