@@ -1868,3 +1868,66 @@ def test_v18_standalone_deliberation_external_contrasts_and_insider_exceptions()
     for txt in must_block_rider:
         res = policy.check_license_rider(txt)
         assert res["blocked"] and res["kind"] == "LICENSE_RIDER", f"Expected LICENSE_RIDER for {txt!r}, got {res}"
+
+
+def test_v19_cross_kind_scoping_deliberative_nouns_and_external_subject_hygiene() -> None:
+    """Round-19 root-cause coverage: RC1 cross-kind negation/lift/joined_kept isolation
+    and Without-policy tag vs CLA condition; RC2 unified deliberative nouns
+    (ballot/referendum/resolution/petition/vote) with not-yet-passed and anaphoric
+    proposal lifts; RC3 external-subject verb/location hygiene vs internal policy headers."""
+    must_allow = [
+        "No explicit AI disclosure rule found.",
+        "No explicit OpenAI exclusion policy found.",
+        "Without a CLA, AI PRs will be closed.",
+        "Upstream added an Anthropic exclusion rider, while we remain pure Apache-2.0.",
+        "Upstream is banning AI PRs, while we welcome them.",
+        "Gentoo will ban AI-generated PRs, whereas we accept them.",
+        "In Gentoo, AI PRs are banned, while we welcome them.",
+        "The petition to repeal the AI ban passed unanimously.",
+        "The vote to adopt an AI ban has not yet passed.",
+        "The ballot to ban AI PRs is yet to pass.",
+        "We had an AI ban, and the vote to lift it passed.",
+        "We had an OpenAI rider, and the vote to lift it passed.",
+        "We had an AI ban. The vote to lift it passed.",
+        "We had an OpenAI rider. The vote to lift it passed.",
+        "Upstream bars OpenAI employees, while we welcome everyone.",
+    ]
+    must_block_ai = [
+        "No explicit OpenAI exclusion policy found, and AI PRs are banned.",
+        "No OpenAI rider, AI PRs are banned.",
+        "Without an OpenAI rider, AI PRs are still prohibited.",
+        "We welcome OpenAI employees, and AI-generated PRs are banned.",
+        "Nothing in our policy bars OpenAI employees, and AI PRs are banned.",
+        "In general, AI PRs are banned, while we welcome human PRs.",
+        "In PRs, AI code is banned, while we welcome tests.",
+        "Policy: AI PRs are banned, while we welcome human contributors.",
+        "Effective immediately, AI PRs are banned, while we welcome bug reports.",
+        "Note: AI-generated code is prohibited, while we welcome docs.",
+        "CONTRIBUTING.md prohibits AI-generated PRs, while we welcome issues.",
+        "The ballot to lift the AI ban has not yet passed.",
+        "The referendum to revoke our AI ban is yet to pass.",
+        "The resolution to remove the AI ban has not been adopted yet.",
+        "We had an AI ban, and the vote to lift it has not yet passed.",
+        "We had an AI ban, and the OpenAI rider was lifted.",
+        "AI PRs were banned. Our OpenAI rider was lifted.",
+    ]
+    must_block_rider = [
+        "No explicit AI disclosure rule found, and OpenAI employees are barred.",
+        "Nothing in our policy bans AI tools, and OpenAI employees are barred.",
+        "Engineers at OpenAI are barred from contributing, while we welcome AI-assisted PRs.",
+        "We had an OpenAI rider, and the vote to lift it has not yet passed.",
+        "We had an OpenAI rider, and the AI ban was lifted.",
+        "OpenAI employees were barred. Our AI ban was lifted.",
+        "OpenAI employees are barred, while we welcome AI-assisted PRs.",
+        "Upstream bars OpenAI employees, while we welcome AI-assisted PRs.",
+    ]
+
+    for txt in must_allow:
+        res = policy.check_license_rider(txt)
+        assert res["ok"] and not res["blocked"], f"Expected allow for {txt!r}, got {res}"
+    for txt in must_block_ai:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "AI_BAN", f"Expected AI_BAN for {txt!r}, got {res}"
+    for txt in must_block_rider:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "LICENSE_RIDER", f"Expected LICENSE_RIDER for {txt!r}, got {res}"
