@@ -2002,3 +2002,68 @@ def test_v20_compound_negation_coordinated_subjects_procedural_governance_and_re
     for txt in must_block_rider:
         res = policy.check_license_rider(txt)
         assert res["blocked"] and res["kind"] == "LICENSE_RIDER", f"Expected LICENSE_RIDER for {txt!r}, got {res}"
+
+
+def test_v21_coordinated_ai_tool_negation_passive_referendum_elided_lift_chains() -> None:
+    """Round-21 root-cause coverage: RC1 coordinated AI tool/model names in no-ban
+    declarations, RC2 passive procedural governance referendums/votes (excluding enacted
+    adoption & passive lift proposals), and RC3 intra-sentential elided policy-lift/
+    reinstatement chains guarded against non-policy verbs ('removed from the repo')."""
+    must_allow = [
+        # RC1: coordinated AI tool/model names in no-ban/no-rule declarations
+        "No Copilot or ChatGPT restrictions apply here.",
+        "There is no Claude or Cursor ban in this repository.",
+        "No Copilot, ChatGPT, or Claude prohibition exists here.",
+        "MIT, no Copilot or LLM ban.",
+        "We have no Aider, Windsurf, or Devin restriction.",
+        # RC2: passive procedural governance proposals (deliberative, not enacted)
+        "A referendum was called on banning AI-generated patches.",
+        "Last week a vote was held on prohibiting LLM pull requests.",
+        "An RFC was opened on adopting an OpenAI contributor exclusion rider.",
+        "In March a poll was conducted on whether to ban Copilot contributions.",
+        "A vote was held on lifting the AI ban, and it passed.",
+        "A referendum was called on rescinding the OpenAI rider, and it passed.",
+        # RC3: multi-stage elided policy-lift chains (final stage lifts policy)
+        "The ChatGPT ban was lifted in March, reinstated in June, and permanently abolished in October.",
+        "The AI ban was lifted in March, reinstated in June, and rescinded permanently in October.",
+        "Our OpenAI rider was waived in Q1, reinstated in Q2, and repealed in Q3.",
+        "The AI ban was imposed in January and abolished in October.",
+        "The AI restriction was reinstated in June and permanently repealed in November.",
+    ]
+    must_block_ai = [
+        # RC1 negative controls: genuine bans on named tools / mixed clauses
+        "No Copilot or ChatGPT code accepted.",
+        "No CLA, and Copilot PRs are banned.",
+        "ChatGPT and Claude contributions are prohibited.",
+        # RC2 negative controls: enacted passive referendums, pending lift votes, rejected allow votes, introduced bans
+        "A referendum was called on banning AI-generated patches, and it passed.",
+        "Last week a vote was held on prohibiting LLM pull requests; the measure passed.",
+        "A vote was held on lifting the AI ban.",
+        "A referendum was called on repealing our AI-generated code ban.",
+        "A poll was held on allowing AI PRs, and it was rejected.",
+        "A new policy was introduced banning AI-generated pull requests.",
+        # RC3 negative controls: final stage reinstates, or non-policy verb ('removed from', 'dropped from', cross-sentence)
+        "The ChatGPT ban was lifted in March and reinstated in June.",
+        "The AI ban was lifted in March and reimposed last month.",
+        "AI-generated code was banned in March and removed from the repo.",
+        "AI PRs were rejected and dropped from the queue.",
+        "AI-generated PRs were banned last year. Dropped support for Python 3.8.",
+    ]
+    must_block_rider = [
+        # RC2 passive governance on lifting an active rider, or enacted rider vote
+        "A vote was held on rescinding the OpenAI exclusion rider.",
+        "An RFC was opened on adopting an OpenAI exclusion rider, and it passed.",
+        # RC3 rider lifted then reinstated
+        "Our OpenAI rider was waived in March and reinstated in June.",
+        "The Anthropic exclusion rider was lifted in Q1 and reimposed in Q2.",
+    ]
+
+    for txt in must_allow:
+        res = policy.check_license_rider(txt)
+        assert res["ok"] and not res["blocked"], f"Expected allow for {txt!r}, got {res}"
+    for txt in must_block_ai:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "AI_BAN", f"Expected AI_BAN for {txt!r}, got {res}"
+    for txt in must_block_rider:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "LICENSE_RIDER", f"Expected LICENSE_RIDER for {txt!r}, got {res}"

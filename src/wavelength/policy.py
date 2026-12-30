@@ -146,7 +146,10 @@ _NEG_SUBJ_ACTIVE_ALLOW = (
 _NO_BAN_MOD = (
     r"(?:explicit|express|specific|prescribed|formal|official|written|documented|separate|known|"
     r"stated|published|existing|active|blanket|strict|hard|general|"
-    r"ai|a\.i\.|llm|llms|gen[\s-]?ai|generative|cla|dco|contributing|contribution|contributions|"
+    r"ai|a\.i\.|llm|llms|gen[\s-]?ai|generative|"
+    r"chatgpt|gpt[\s-]?\d*(?:\.\d+)?|claude|copilot|cursor|codex|gemini|aider|devin|windsurf|cody|tabnine|"
+    r"bots?|agents?|models?|tools?|coding|generated|authored|assisted|written|coded|"
+    r"cla|dco|contributing|contribution|contributions|"
     r"contributor|template|disclosure|assistance|commit|commits|style|format|formatting|"
     r"assignment|governance|workflow|compan(?:y|ies)|vendor|provider|license|riders?|exclusion|corporate|commercial|"
     r"employee|employees|contractor|contractors|staff|personnel|affiliate|affiliates|lab|labs|entity|entities|"
@@ -165,7 +168,10 @@ _NO_BAN_NON_AI_MOD = (
 _NO_BAN_AI_MOD = (
     r"(?:explicit|express|specific|prescribed|formal|official|written|documented|separate|known|"
     r"stated|published|existing|active|blanket|strict|hard|general|"
-    r"ai|a\.i\.|llm|llms|gen[\s-]?ai|generative|cla|dco|contributing|contribution|contributions|"
+    r"ai|a\.i\.|llm|llms|gen[\s-]?ai|generative|"
+    r"chatgpt|gpt[\s-]?\d*(?:\.\d+)?|claude|copilot|cursor|codex|gemini|aider|devin|windsurf|cody|tabnine|"
+    r"bots?|agents?|models?|tools?|coding|generated|authored|assisted|written|coded|"
+    r"cla|dco|contributing|contribution|contributions|"
     r"contributor|template|disclosure|assistance|commit|commits|style|format|formatting|"
     r"assignment|governance|workflow|pr|prs|prose|use|usage|ban|bans|"
     r"[a-z0-9_.-]+\.(?:md|txt|rst)|\.github|or|and|/|-)"
@@ -175,9 +181,13 @@ _NO_BAN_COMMA_ITEM = (
     r"explicit|express|specific|prescribed|formal|official|written|documented|separate|"
     r"known|stated|published|existing|blanket|strict|hard|general)"
 )
-_NO_BAN_TOKEN = rf"(?:(?:{_NO_BAN_COMMA_ITEM})(?:,\s*|[\s/-]+|$)|(?:{_NO_BAN_MOD})(?:[\s/-]+|$))"
+_NO_BAN_AI_COMMA_ITEM = (
+    r"(?:ai|a\.i\.|llm|llms|gen[\s-]?ai|generative(?:\s+ai)?|"
+    r"chatgpt|gpt[\s-]?\d*(?:\.\d+)?|claude|copilot|cursor|codex|gemini|aider|devin|windsurf|cody|tabnine)"
+)
+_NO_BAN_TOKEN = rf"(?:(?:{_NO_BAN_COMMA_ITEM}|{_NO_BAN_AI_COMMA_ITEM})(?:,\s*|[\s/-]+|$)|(?:{_NO_BAN_MOD})(?:[\s/-]+|$))"
 _NO_BAN_NON_AI_TOKEN = rf"(?:(?:{_NO_BAN_COMMA_ITEM})(?:,\s*|[\s/-]+|$)|(?:{_NO_BAN_NON_AI_MOD})(?:[\s/-]+|$))"
-_NO_BAN_AI_TOKEN = rf"(?:(?:{_NO_BAN_COMMA_ITEM})(?:,\s*|[\s/-]+|$)|(?:{_NO_BAN_AI_MOD})(?:[\s/-]+|$))"
+_NO_BAN_AI_TOKEN = rf"(?:(?:{_NO_BAN_COMMA_ITEM}|{_NO_BAN_AI_COMMA_ITEM})(?:,\s*|[\s/-]+|$)|(?:{_NO_BAN_AI_MOD})(?:[\s/-]+|$))"
 _RIDER_EXCLUSION_VERBS = (
     r"(?:prohibit(?:s|ed)?|forbid(?:s|den)?|forbade|outlaw(?:s|ed)?|disqualif(?:y|ies|ied)|"
     r"not\s+(?:permitted|allowed|accepted|acceptable|permissible|allowable|welcome|eligible)|"
@@ -1440,6 +1450,33 @@ _ANAPHORIC_POLICY_LIFT_RE = re.compile(
     r")\b",
     re.I,
 )
+_POLICY_LIFT_NOUNS_RE = re.compile(rf"\b{_POLICY_LIFT_NOUNS}\b", re.I)
+_ELIDED_POLICY_LIFT_ADV = (
+    r"(?:(?:later|eventually|subsequently|finally|ultimately|permanently|officially|formally|"
+    r"completely|fully|totally|quietly|recently|then|now|soon|promptly|quickly|effectively|"
+    r"unanimously|altogether|forever)\s+)"
+)
+_ELIDED_POLICY_LIFT_TAIL = (
+    r"(?:"
+    r"\s*(?:[.;!?]|$)"
+    r"|\s+(?:in|on|at|by|as\s+of|since|after|before|during|following|under|via|through|"
+    r"for\s+good|for\s+all|with\s+immediate\s+effect|effective\b)\b"
+    r"|\s+(?:today|now|recently|shortly\s+after|soon\s+after|thereafter|afterward|afterwards|"
+    r"permanently|completely|entirely|fully|totally|officially|formally|quietly|altogether|forever|"
+    r"immediately|promptly|shortly|eventually|soon|"
+    r"(?:last|this)\s+(?:year|month|week|quarter|spring|summer|fall|autumn|winter)|"
+    r"earlier\s+this\s+(?:year|month|week)|"
+    r"(?:a\s+few|\d+)\s+(?:days?|weeks?|months?|years?)\s+(?:later|ago))\b"
+    r")"
+)
+_ELIDED_POLICY_LIFT_RE = re.compile(
+    rf"^\s*{_ELIDED_POLICY_LIFT_ADV}{{0,2}}"
+    rf"(?:(?:{_POLICY_LIFT_AUX}|got|has|have|had)\s+)?"
+    rf"{_ELIDED_POLICY_LIFT_ADV}{{0,2}}"
+    rf"(?:{_POLICY_LIFT_VERBS}{_ELIDED_POLICY_LIFT_TAIL}"
+    r"|no\s+longer\s+(?:appl(?:y|ies)|in\s+effect|holds?|stands?|active|enforced|in\s+place)\b)",
+    re.I,
+)
 _ANAPHORIC_GENERIC_POLICY_REVOKED_RE = re.compile(
     r"\b(?:"
     r"(?:that|this|the|our|its)\s+(?:[a-z-]+\s+){0,2}(?:polic(?:y|ies)|rules?|stance|approach|allowance|exception)"
@@ -1469,7 +1506,8 @@ _AI_ONLY_TOPIC_RE = (
     r"chatgpt|claude|copilot|cursor|codex|gemini|using\s+(?:ai|llms?|chatgpt|claude|copilot))"
 )
 _AI_NEG_TARGET = (
-    r"(?:ai|a\.i\.|llm|llms|gen[\s-]?ai|generative(?:\s+ai)?|chatgpt|claude|copilot|cursor|codex|gemini)"
+    r"(?:ai|a\.i\.|llm|llms|gen[\s-]?ai|generative(?:\s+ai)?|"
+    r"chatgpt|gpt[\s-]?\d*(?:\.\d+)?|claude|copilot|cursor|codex|gemini|aider|devin|windsurf|cody|tabnine)"
 )
 _AI_NEG_DERIV_OPT = (
     r"(?:[\s-]+(?:generated|authored|assisted|written|coded|produced|created|crafted|driven|based|powered|"
@@ -1910,12 +1948,26 @@ _DELIB_PROCEDURAL_VERBS = (
     r"stag(?:e|es|ed|ing)|host(?:s|ed|ing)?|"
     r"(?:put(?:s|ting)?)\s+up|(?:kick(?:s|ed|ing)?)\s+off|(?:set(?:s|ting)?)\s+up)"
 )
+_DELIB_PROCEDURAL_PASSIVE_VERBS = (
+    r"(?:held|conducted|run|called|opened|started|launched|initiated|"
+    r"filed|submitted|posted|tabled|sponsored|scheduled|organized|convened|"
+    r"staged|hosted|put\s+up|kicked\s+off|set\s+up)"
+)
 _DELIB_PROC_NOUN = (
     r"(?:proposals?|motions?|drafts?|rfcs?|measures?|amendments?|suggestions?|"
     r"votes?|polls?|surveys?|ballots?|referendums?|referenda|resolutions?|petitions?|"
     r"discussions?|debates?|threads?|issues?)"
     r"(?:\s+#?\d+)?"
     r"(?:\s+(?:proposing|asking|seeking|aiming|trying))?"
+)
+_DELIB_PROCEDURAL_PASSIVE_OPENER = (
+    r"(?:(?:a|an|the|some|any|our|their|this|that|such)\s+)?"
+    rf"(?:[a-z-]+\s+){{0,2}}{_DELIB_PROC_NOUN}\s+"
+    r"(?:was|were|is|are|has\s+been|have\s+been|had\s+been)\s+"
+    r"(?:(?:currently|recently|just|officially|formally|now|being)\s+){0,2}"
+    rf"{_DELIB_PROCEDURAL_PASSIVE_VERBS}\s+"
+    r"(?:(?:yesterday|today|recently|last\s+(?:week|month|year)|this\s+(?:week|month|year)|"
+    r"in\s+[a-z0-9]+(?:\s+\d{4})?)\s+)?"
 )
 _DELIB_GERUND_OPT = (
     r"(?:(?:adopt|enact|impos|introduc|add|implement|institut|establish|pass|creat|enforc|maintain)ing\s+)?"
@@ -2124,6 +2176,7 @@ _DELIBERATIVE_LIFT_RE = re.compile(
     r"(?:(?:(?:whether\s+)?to\s+)"
     rf"|(?:(?:a|an|the|our|this|that|such)\s+)?(?:[a-z-]+\s+){{0,2}}{_PROPOSAL_ACTION_NOUN}\s+{_DELIB_PREP_LINK}\s+)?"
     rf"|\b{_DELIB_PROCEDURAL_VERBS}\s+(?:(?:a|an|the|our|this|that|such)\s+)?(?:[a-z-]+\s+){{0,2}}{_DELIB_PROC_NOUN}\s+{_DELIB_PREP_LINK}\s+"
+    rf"|\b{_DELIB_PROCEDURAL_PASSIVE_OPENER}{_DELIB_PREP_LINK}\s+"
     rf"|\b{_DELIB_EXISTENTIAL_OPENER}"
     rf"|{_DELIB_STANDALONE_OPENER})"
     rf"{_POLICY_LIFT_ACTION}\s+"
@@ -2156,6 +2209,11 @@ _DELIBERATIVE_BAN_RE = re.compile(
     rf"(?:(?:on|about|over|regarding)\s+)?(?:whether\s+)?to\s+(?:(?:adopt|enact|impose|introduce|add|implement|institute|establish|pass|create|enforce|maintain)\s+(?:(?:a|an|the|some|any|our|their|such)\s+)?{_DELIB_BAN_NO_LIFT_GAP}{{0,4}}{_DELIB_BAN_NOUN_OR_GERUND}|{_DELIB_BAN_BASE_VERB})"
     rf"|(?:for|on|about|over|regarding)\s+{_DELIB_GERUND_OPT}(?:(?:a|an|the|some|any|our|their|such)\s+)?{_DELIB_BAN_NO_LIFT_GAP}{{0,4}}{_DELIB_BAN_NOUN_OR_GERUND}"
     r")\b"
+    rf"|\b{_DELIB_PROCEDURAL_PASSIVE_OPENER}"
+    r"(?:"
+    rf"(?:(?:on|about|over|regarding)\s+)?(?:whether\s+)?to\s+(?:(?:adopt|enact|impose|introduce|add|implement|institute|establish|pass|create|enforce|maintain)\s+(?:(?:a|an|the|some|any|our|their|such)\s+)?{_DELIB_BAN_NO_LIFT_GAP}{{0,4}}{_DELIB_BAN_NOUN_OR_GERUND}|{_DELIB_BAN_BASE_VERB})"
+    rf"|(?:for|on|about|over|regarding)\s+{_DELIB_GERUND_OPT}(?:(?:a|an|the|some|any|our|their|such)\s+)?{_DELIB_BAN_NO_LIFT_GAP}{{0,4}}{_DELIB_BAN_NOUN_OR_GERUND}"
+    r")\b"
     rf"|\b{_DELIBERATIVE_VERBS}\s+"
     r"(?:"
     rf"(?:whether\s+)?to\s+(?:(?:adopt|enact|impose|introduce|add|implement|institute|establish|pass|create|enforce|maintain)\s+(?:(?:a|an|the|some|any|our|their|such)\s+)?{_DELIB_BAN_NO_LIFT_GAP}{{0,4}}{_DELIB_BAN_NOUN_OR_GERUND}|{_DELIB_BAN_BASE_VERB})"
@@ -2182,6 +2240,7 @@ _DELIBERATIVE_ALLOW_RE = re.compile(
     r"(?:(?:(?:whether\s+)?to\s+)"
     rf"|(?:(?:a|an|the|our|this|that|such)\s+)?(?:[a-z-]+\s+){{0,2}}{_PROPOSAL_ACTION_NOUN}\s+{_DELIB_PREP_LINK}\s+)?"
     rf"|\b{_DELIB_PROCEDURAL_VERBS}\s+(?:(?:a|an|the|our|this|that|such)\s+)?(?:[a-z-]+\s+){{0,2}}{_DELIB_PROC_NOUN}\s+{_DELIB_PREP_LINK}\s+"
+    rf"|\b{_DELIB_PROCEDURAL_PASSIVE_OPENER}{_DELIB_PREP_LINK}\s+"
     rf"|\b{_DELIB_EXISTENTIAL_OPENER}"
     rf"|{_DELIB_STANDALONE_OPENER})"
     rf"{_DELIB_ALLOW_ACTION}\b"
@@ -2774,6 +2833,8 @@ def _split_independent_and(clause: str) -> list[str]:
                         )
                         or bool(_AI_ACTOR_RE.search(right))
                         or bool(re.search(_AI_CO_ACTOR, right, re.I))
+                        or bool(_ELIDED_POLICY_LIFT_RE.search(right) and _POLICY_LIFT_NOUNS_RE.search(left))
+                        or bool(_ELIDED_REINSTATE_RE.search(right) and _POLICY_LIFT_NOUNS_RE.search(left))
                     )
                 ):
                     should_split = True
@@ -3093,7 +3154,7 @@ def _extract_propositional_clauses(sent: str) -> list[_Clause]:
                             bool(_HISTORICAL_CUE_RE.search(atom_s))
                             and not is_ext
                             and not _clause_lifts_policy(atom_s)
-                            and not _clause_lifts_prior_ban(atom_s)
+                            and not _clause_lifts_prior_ban(atom_s, allow_elided=True)
                         )
                         body_clauses.append(
                             _Clause(
@@ -3285,7 +3346,7 @@ def _clause_lifts_policy(clause: str, kind: str = "any") -> bool:
     return bool(_POLICY_LIFTED_RE.search(clause) and not _POLICY_LIFT_NEG_RE.search(clause))
 
 
-def _clause_lifts_prior_ban(clause: str, kind: str = "any") -> bool:
+def _clause_lifts_prior_ban(clause: str, kind: str = "any", *, allow_elided: bool = False) -> bool:
     if _clause_lifts_policy(clause, kind):
         return True
     if _PERMISSIVE_POLICY_NOUN_RE.search(clause):
@@ -3296,7 +3357,11 @@ def _clause_lifts_prior_ban(clause: str, kind: str = "any") -> bool:
         return False
     if not _lift_matches_kind(clause, kind):
         return False
-    return bool(_ANAPHORIC_POLICY_LIFT_RE.search(clause) and not _POLICY_LIFT_NEG_RE.search(clause))
+    if _POLICY_LIFT_NEG_RE.search(clause):
+        return False
+    if _ANAPHORIC_POLICY_LIFT_RE.search(clause):
+        return True
+    return bool(allow_elided and _ELIDED_POLICY_LIFT_RE.search(clause))
 
 
 def _clause_is_net_permissive(clause: str, kind: str = "any") -> bool:
@@ -3742,7 +3807,7 @@ def _analyze_license_riders(text: str) -> list[str]:
                 elif rhits or (
                     has_co
                     and (
-                        re.search(r"\b(?:rider|exclusion)\b", clean_c, re.I)
+                        re.search(r"\b(?:riders?|exclusions?|addend(?:um|a))\b", clean_c, re.I)
                         or _BAN_VERB_RE.search(clean_c)
                     )
                 ):
@@ -3762,11 +3827,12 @@ def _analyze_license_riders(text: str) -> list[str]:
 
             def _rider_clause_reversed(idx_i: int) -> bool:
                 ci = clause_meta[idx_i][0]
+                ci_has_policy_noun = bool(_POLICY_LIFT_NOUNS_RE.search(ci.text))
                 for j, (cj, rhits_j, perm, _) in enumerate(clause_meta):
                     if j == idx_i or cj.is_external or rhits_j:
                         continue
                     if j > idx_i and (
-                        _clause_lifts_prior_ban(cj.text, "rider")
+                        _clause_lifts_prior_ban(cj.text, "rider", allow_elided=ci_has_policy_noun)
                         or _ELLIPTICAL_SELF_NEG_RE.search(cj.text)
                     ):
                         return True
@@ -3806,13 +3872,14 @@ def _analyze_license_riders(text: str) -> list[str]:
                 return False
 
             def _rider_lift_adopted(idx_i: int) -> bool:
+                ci_has_policy_noun = bool(_POLICY_LIFT_NOUNS_RE.search(clause_meta[idx_i][0].text))
                 for j, (cj, rhits_j, perm, _) in enumerate(clause_meta):
                     if j <= idx_i or cj.is_external or rhits_j:
                         continue
                     if (
                         perm
                         or _clause_adopts_lift(cj.text)
-                        or _clause_lifts_prior_ban(cj.text, "rider")
+                        or _clause_lifts_prior_ban(cj.text, "rider", allow_elided=ci_has_policy_noun)
                         or _STANDALONE_REVERSAL_RE.search(cj.text)
                     ):
                         return True
@@ -4211,6 +4278,7 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
                     if (
                         _BAN_VERB_RE.search(c.text)
                         or _DIRECT_NO_AI_RE.search(c.text)
+                        or _clause_lifts_policy(c.text, "ai_ban")
                         or (
                             _POLICY_WORD_RE.search(c.text)
                             and not _PERMISSIVE_POLICY_NOUN_RE.search(c.text)
@@ -4297,7 +4365,14 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
                         return False
                 if _clause_lifts_policy(cj.text, "ai_ban") or _STANDALONE_REVERSAL_RE.search(cj.text):
                     return True
-                if j > i and (_clause_lifts_prior_ban(cj.text, "ai_ban") or _ELLIPTICAL_SELF_NEG_RE.search(cj.text)):
+                if j > i and (
+                    _clause_lifts_prior_ban(
+                        cj.text,
+                        "ai_ban",
+                        allow_elided=bool(_POLICY_LIFT_NOUNS_RE.search(ci.text)),
+                    )
+                    or _ELLIPTICAL_SELF_NEG_RE.search(cj.text)
+                ):
                     return True
                 if not perm_j:
                     return False
@@ -4313,11 +4388,16 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
             def _clause_reverses_past(j: int, i: int) -> bool:
                 if j <= i:
                     return False
+                ci = sub_records[i][0]
                 cj, hits_j, _, _, perm_j, ai_j, anaph_j, _ = sub_records[j]
                 if hits_j or cj.is_external or cj.is_causal_rationale:
                     return False
                 if (
-                    _clause_lifts_prior_ban(cj.text, "ai_ban")
+                    _clause_lifts_prior_ban(
+                        cj.text,
+                        "ai_ban",
+                        allow_elided=bool(_POLICY_LIFT_NOUNS_RE.search(ci.text)),
+                    )
                     or _STANDALONE_REVERSAL_RE.search(cj.text)
                     or _ELLIPTICAL_SELF_NEG_RE.search(cj.text)
                 ):
@@ -4333,12 +4413,17 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
             def _clause_adopts_delib_lift(j: int, i: int) -> bool:
                 if j <= i:
                     return False
+                ci = sub_records[i][0]
                 cj, hits_j, _, _, perm_j, ai_j, anaph_j, _ = sub_records[j]
                 if hits_j or cj.is_external or cj.is_causal_rationale:
                     return False
                 if (
                     _clause_adopts_lift(cj.text)
-                    or _clause_lifts_prior_ban(cj.text, "ai_ban")
+                    or _clause_lifts_prior_ban(
+                        cj.text,
+                        "ai_ban",
+                        allow_elided=bool(_POLICY_LIFT_NOUNS_RE.search(ci.text)),
+                    )
                     or _STANDALONE_REVERSAL_RE.search(cj.text)
                 ):
                     return True
