@@ -162,13 +162,19 @@ def _sanitize_list(items: list[str], counters: dict[str, int]) -> list[str]:
 
 def _norm_ident_handle(platform: str, raw: str) -> str:
     val = str(raw or "").strip()
+    if "://" in val or any(
+        d in val.lower() for d in ("github.com/", "x.com/", "twitter.com/", "linkedin.com/", "youtube.com/", "youtu.be/")
+    ):
+        val = val.split("?", 1)[0].split("#", 1)[0].rstrip("/")
     if platform == "github" and "github.com/" in val.lower():
         val = val.rstrip("/").split("/")[-1]
     elif platform == "x" and ("x.com/" in val.lower() or "twitter.com/" in val.lower()):
         val = val.rstrip("/").split("/")[-1]
     elif platform == "linkedin" and "linkedin.com/in/" in val.lower():
         val = val.rstrip("/").split("/in/")[-1].strip("/")
-    elif platform == "youtube" and "youtube.com/" in val.lower():
+    elif platform == "linkedin" and val.lower().startswith("in/"):
+        val = val[3:].strip("/")
+    elif platform == "youtube" and ("youtube.com/" in val.lower() or "youtu.be/" in val.lower()):
         val = val.rstrip("/").split("/")[-1]
     return graph.norm_handle(val)
 
@@ -182,6 +188,10 @@ def _infer_entity_identity(source_key: str, url: str) -> tuple[str, str, str] | 
         handle = source_key.split("channel:yt:", 1)[1].strip()
         if handle:
             return ("youtube", handle, "Z0ID_YT_SUBSCRIPTION")
+    if source_key.startswith("person:yt:"):
+        handle = source_key.split("person:yt:", 1)[1].strip()
+        if handle:
+            return ("youtube", handle, "Z0ID_NEXUS_ENTITY")
     if source_key.startswith("person:x:"):
         handle = source_key.split("person:x:", 1)[1].strip()
         if handle:
@@ -245,6 +255,7 @@ def sync_from_z0id(
         key_to_kind: dict[str, str] = {}
         repo_canonical: dict[str, str] = {}
         repo_topics_map: dict[str, list[str]] = {}
+        source_policy_seen: set[str] = set()
         synced_policy_repos: set[str] = set()
         nexus_desc_repos: set[str] = set()
         nexus_open_tier_repos: set[str] = set()
@@ -252,6 +263,14 @@ def sync_from_z0id(
             rk = str(r[0]).lower()
             repo_canonical[rk] = str(r[0])
             repo_topics_map[rk] = _parse_json_list(r[1])
+
+        def _reset_stale_policy_topics_once(rk: str) -> None:
+            if rk in source_policy_seen:
+                return
+            source_policy_seen.add(rk)
+            repo_topics_map[rk] = [
+                t for t in repo_topics_map.get(rk, []) if not str(t).strip().lower().startswith("policy:")
+            ]
 
         def _bind_identity(
             eid: int,
@@ -500,28 +519,53 @@ def sync_from_z0id(
                     f"SELECT {', '.join(select_parts)} "
                     "FROM people_ledger p JOIN targets t ON t.person_id = p.id"
                 ).fetchall():
-                    gh = str(row["gh"] or "").strip()
-                    if not gh or has_sensitive_material(gh):
-                        if gh:
+                    candidates: list[tuple[str, str, str, str, str]] = []
+                    for plat, col, prefix, url_tmpl in (
+                        ("github", "gh", "person:gh:", "https://github.com/{h}"),
+                        ("x", "x", "person:x:", "https://x.com/{h}"),
+                        ("youtube", "yt", "person:yt:", "https://youtube.com/@{h}"),
+                        ("linkedin", "linkedin", "person:li:", "https://linkedin.com/in/{h}"),
+                    ):
+                        raw_val = str(row[col] or "").strip()
+                        if not raw_val:
+                            continue
+                        if has_sensitive_material(raw_val) or DANGEROUS_URI_RE.search(raw_val):
                             counters["skipped_pii_rows"] += 1
+                            continue
+                        norm_h = _norm_ident_handle(plat, raw_val)
+                        if not norm_h or has_sensitive_material(norm_h) or DANGEROUS_URI_RE.search(norm_h):
+                            counters["skipped_pii_rows"] += 1
+                            continue
+                        prof_url = _safe_url(raw_val) or url_tmpl.format(h=quote(norm_h))
+                        candidates.append((plat, norm_h, raw_val, f"{prefix}{norm_h}", prof_url))
+                    if not candidates:
                         continue
-                    norm_gh = graph.norm_handle(gh)
-                    eid = ident_to_eid.get(("github", norm_gh)) or key_to_eid.get(f"person:gh:{norm_gh}")
+                    eid = None
+                    for plat, norm_h, _, src_key, _ in candidates:
+                        eid = ident_to_eid.get((plat, norm_h)) or key_to_eid.get(src_key)
+                        if eid is not None:
+                            break
                     if eid is None:
+                        eid = key_to_eid.get(str(row["pid"]))
+                    if eid is None:
+                        _, primary_h, _, primary_key, primary_url = candidates[0]
                         eid = _ensure_entity_for_key(
-                            f"person:gh:{norm_gh}",
-                            norm_gh,
+                            primary_key,
+                            primary_h,
                             "person",
-                            f"https://github.com/{quote(norm_gh)}",
+                            primary_url,
                         )
                     if eid is None:
                         continue
-                    if row["yt"]:
-                        _bind_identity(eid, "youtube", str(row["yt"]), "Z0ID_LEDGER_LINK", 0.75)
-                    if row["x"]:
-                        _bind_identity(eid, "x", str(row["x"]), "Z0ID_LEDGER_LINK", 0.75)
-                    if row["linkedin"]:
-                        _bind_identity(eid, "linkedin", str(row["linkedin"]), "Z0ID_LEDGER_LINK", 0.75)
+                    for plat, _, raw_val, _, prof_url in candidates:
+                        _bind_identity(
+                            eid,
+                            plat,
+                            raw_val,
+                            "Z0ID_LEDGER_LINK",
+                            0.85 if plat == "github" else 0.75,
+                            prof_url,
+                        )
                     if row["website"]:
                         safe_w = _safe_url(str(row["website"]))
                         if safe_w:
@@ -631,6 +675,7 @@ def sync_from_z0id(
                         raw_tier_norm = raw_tier_norm[7:].strip()
                     if raw_tier_norm in _AUDITED_OPEN_TIERS:
                         nexus_open_tier_repos.add(rk)
+                    _reset_stale_policy_topics_once(rk)
                     eff_tier = _effective_repo_policy_tier(tier_clean, raw_descr)
                     merged_topics, best_tier = _merge_repo_policy_topics(
                         repo_topics_map.get(rk, []), eff_tier
@@ -642,7 +687,7 @@ def sync_from_z0id(
                         "INSERT INTO repo_intel(repo, stars, language, description, topics_json, updated_at) "
                         "VALUES (?, ?, ?, ?, ?, ?) "
                         "ON CONFLICT(repo) DO UPDATE SET stars=excluded.stars, language=excluded.language, "
-                        "description=COALESCE(NULLIF(excluded.description, ''), repo_intel.description), "
+                        "description=excluded.description, "
                         "topics_json=excluded.topics_json, updated_at=excluded.updated_at",
                         (
                             canonical_repo,
@@ -895,6 +940,7 @@ def sync_from_z0id(
                                 pol_norm = pol_c.strip().upper()
                                 if pol_norm.startswith("POLICY:"):
                                     pol_norm = pol_norm[7:].strip()
+                                _reset_stale_policy_topics_once(rk)
                                 eff_pol = _effective_repo_policy_tier(pol_c, raw_note)
                                 merged_topics, best_tier = _merge_repo_policy_topics(
                                     repo_topics_map.get(rk, []), eff_pol
@@ -915,7 +961,7 @@ def sync_from_z0id(
                                 elif rk in nexus_desc_repos:
                                     desc_update_expr = "COALESCE(NULLIF(repo_intel.description, ''), excluded.description)"
                                 else:
-                                    desc_update_expr = "COALESCE(NULLIF(excluded.description, ''), repo_intel.description)"
+                                    desc_update_expr = "excluded.description"
                                 conn.execute(
                                     "INSERT INTO repo_intel"
                                     "(repo, stars, language, description, topics_json, updated_at) "

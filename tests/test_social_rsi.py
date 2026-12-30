@@ -1181,3 +1181,224 @@ def test_v9_sync_z0id_escalates_unaudited_blocking_notes_across_nexus_and_wide(t
         assert policy.check_repo_policy(conn, "acme/blocked-vs-ai-ban")["kind"] == "AI_BAN"
     finally:
         conn.close()
+
+
+def test_v11_propositional_clauses_and_rider_negation() -> None:
+    """v11: propositional clause architecture closes all v10 B1/B2/rider/external-echo edge cases."""
+    must_allow = [
+        # All 6 v10 reviewer B2 / rider false positives
+        "Previously banned, AI PRs are now allowed.",
+        "AI PRs, previously banned, are now allowed.",
+        "Formerly prohibited, LLM contributions are now accepted.",
+        "The ban on LLM contributions ended in March.",
+        "Unlike Gentoo, which bans AI-generated code, we welcome it.",
+        "MIT, no OpenAI/Anthropic rider",
+        # Additional rider negations & lifts
+        "Apache-2.0, no CLA, DCO, or OpenAI rider.",
+        "The OpenAI/Anthropic rider does not apply here.",
+        "OpenAI rider: none.",
+        "Previously had an Anthropic rider, now plain MIT.",
+        "Employees of OpenAI are not prohibited from contributing.",
+        # Contrastive external clauses (non-echoing)
+        "Whereas project Foo bans Copilot PRs, our maintainers happily review AI-assisted code.",
+        "While other repos ban AI PRs, we share our AI prompts openly.",
+        "Other projects ban AI PRs, but we do not.",
+        "While Gentoo prohibits LLM code, we also welcome AI-assisted PRs.",
+        # Cross-sentence historical lift & scoped conditional allow
+        "We banned AI PRs in 2024. That ban has since been lifted.",
+        "AI-generated code was forbidden last year. It is now accepted with tests.",
+        "AI PRs used to be banned, not anymore.",
+        "Although AI PRs were initially prohibited, they are welcome now.",
+        "Other repos ban AI PRs; we don't.",
+        "We do not accept untested AI-generated PRs; tested ones are welcome.",
+        "AI PRs without tests will be closed, but well-tested AI PRs are welcome.",
+        "MIT, no AI ban and no CLA.",
+    ]
+    must_block_ai = [
+        # All 8 v10 reviewer B1 missed bans
+        "AI-generated PRs are banned and untested PRs will be closed.",
+        "We have no formal policy on commit style, and AI-generated PRs are banned.",
+        "AI PRs were once welcome, but they are no longer accepted.",
+        "Human PRs are welcome; AI-generated ones are not.",
+        "Restrictions were lifted for docs, and AI-generated code is still banned.",
+        "AI contributions were previously allowed, but are now banned.",
+        "None of your contribution may be produced by an LLM.",
+        "AI-generated code is banned because contributors do not understand it.",
+        # Additional propositional, discourse, and external-echo adoption bans
+        "Human PRs are welcome, not AI-generated ones.",
+        "We welcome issues from anyone, just not AI-generated pull requests.",
+        "Like other projects, we prohibit AI PRs.",
+        "Although some repos prohibit AI contributions, we do too.",
+        "Many projects ban AI PRs, and we do too.",
+        "Many projects ban AI PRs. We do too.",
+        "Whereas Gentoo bans AI PRs, we follow suit.",
+        "Unlike projects that allow AI PRs, we do not.",
+        "AI PRs used to be allowed, not anymore.",
+        "AI PRs were accepted last year. Not anymore.",
+        "We used to accept Copilot PRs; that is no longer the case.",
+        "AI PRs were previously accepted. They are no longer allowed.",
+        "AI-generated code was allowed in 2025. Today it is strictly prohibited.",
+        "AI PRs are prohibited, even if you tested them thoroughly.",
+        "No part of a pull request may be written by ChatGPT or Claude.",
+        "We welcome human contributors; LLM-generated patches are rejected.",
+        "Docs fixes are welcome, and AI-generated PRs remain banned.",
+    ]
+    must_block_rider = [
+        "OpenAI/Anthropic Rider: employees are excluded.",
+        "MIT with Anthropic rider.",
+        "Note: includes OpenAI/Anthropic contributor exclusion.",
+        "OpenAI and Anthropic staff may not contribute.",
+        "Contributions from employees of OpenAI or Anthropic are not accepted.",
+        "Notwithstanding the above, employees of OpenAI are prohibited from contributing.",
+        "Employees of **Anthropic** are\nbarred from contributing to this project.",
+    ]
+
+    for txt in must_allow:
+        res = policy.check_license_rider(txt)
+        assert res["ok"] and not res["blocked"], f"Expected allow for {txt!r}, got {res}"
+    for txt in must_block_ai:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "AI_BAN", f"Expected AI_BAN for {txt!r}, got {res}"
+    for txt in must_block_rider:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "LICENSE_RIDER", f"Expected LICENSE_RIDER for {txt!r}, got {res}"
+
+
+def test_v11_sync_clears_stale_repo_bans_on_resync(tmp_path) -> None:
+    """Re-syncing a repo whose ban was corrected in source DBs clears stale policy:* topics."""
+    nexus = tmp_path / "nexus.db"
+    nc = sqlite3.connect(nexus)
+    nc.executescript(
+        """
+        CREATE TABLE entities(id TEXT PRIMARY KEY, kind TEXT, label TEXT, url TEXT, source TEXT, meta_json TEXT, updated_at TEXT);
+        CREATE TABLE repo_intel(repo TEXT PRIMARY KEY, stars INTEGER, language TEXT, policy_tier TEXT, policy_note TEXT, updated_at TEXT);
+        """
+    )
+    nc.executemany(
+        "INSERT INTO repo_intel VALUES (?,?,?,?,?,?)",
+        [
+            ("acme/recovered", 100, "Python", "AI_BAN_STUDY_ONLY", "No AI PRs", "2026-12-29T00:00:00Z"),
+            ("acme/note-cleared", 100, "Rust", "UNAUDITED", "We do not accept AI-generated PRs.", "2026-12-29T00:00:00Z"),
+        ],
+    )
+    nc.commit()
+    nc.close()
+
+    wide = tmp_path / "wide_net.db"
+    wc = sqlite3.connect(wide)
+    wc.execute(
+        "CREATE TABLE wide_repos(repo TEXT PRIMARY KEY, lang TEXT, stars INTEGER, ai_policy TEXT, policy_note TEXT, updated_at TEXT)"
+    )
+    wc.executemany(
+        "INSERT INTO wide_repos VALUES (?,?,?,?,?,?)",
+        [
+            ("acme/recovered", "Python", 100, "AI_BAN_STUDY_ONLY", "No AI PRs", "2026-12-29T00:00:00Z"),
+            ("acme/wide-recovered", "Go", 50, "AI_BAN", "No LLM PRs", "2026-12-29T00:00:00Z"),
+        ],
+    )
+    wc.commit()
+    wc.close()
+
+    wdb = tmp_path / "w_v11_resync.db"
+    db.init_db(wdb)
+    conn = db.connect(wdb)
+    try:
+        sync_z0id.sync_from_z0id(conn, nexus, wide_db_path=wide)
+        for repo in ("acme/recovered", "acme/note-cleared", "acme/wide-recovered"):
+            assert policy.check_repo_policy(conn, repo)["kind"] == "AI_BAN"
+
+        # Update source DBs to open / lifted and re-sync into the same wavelength.db
+        nc = sqlite3.connect(nexus)
+        nc.execute("UPDATE repo_intel SET policy_tier='OPEN_STANDARD', policy_note='MIT, AI PRs now welcome' WHERE repo='acme/recovered'")
+        nc.execute("UPDATE repo_intel SET policy_tier='UNAUDITED', policy_note='The ban on LLM contributions has been lifted.' WHERE repo='acme/note-cleared'")
+        nc.commit()
+        nc.close()
+
+        wc = sqlite3.connect(wide)
+        wc.execute("UPDATE wide_repos SET ai_policy='OPEN_STANDARD', policy_note='MIT, AI PRs now welcome' WHERE repo='acme/recovered'")
+        wc.execute("UPDATE wide_repos SET ai_policy='OPEN_STANDARD', policy_note='AI PRs allowed' WHERE repo='acme/wide-recovered'")
+        wc.commit()
+        wc.close()
+
+        sync_z0id.sync_from_z0id(conn, nexus, wide_db_path=wide)
+        for repo in ("acme/recovered", "acme/note-cleared", "acme/wide-recovered"):
+            res = policy.check_repo_policy(conn, repo)
+            assert not res["blocked"], f"Stale ban persisted for {repo}: {res}"
+
+        # Double-sync remains idempotent
+        snap1 = conn.execute("SELECT repo, topics_json, description FROM repo_intel ORDER BY repo").fetchall()
+        sync_z0id.sync_from_z0id(conn, nexus, wide_db_path=wide)
+        snap2 = conn.execute("SELECT repo, topics_json, description FROM repo_intel ORDER BY repo").fetchall()
+        assert [tuple(r) for r in snap1] == [tuple(r) for r in snap2]
+    finally:
+        conn.close()
+
+
+def test_v11_sync_non_github_people_ledger_stops_and_isolation(tmp_path) -> None:
+    """X-only, YouTube-only, and LinkedIn-only people_ledger stops sync cleanly with platform isolation."""
+    nexus = tmp_path / "nexus_non_gh.db"
+    nc = sqlite3.connect(nexus)
+    nc.executescript(
+        """
+        CREATE TABLE entities(id TEXT PRIMARY KEY, kind TEXT, label TEXT, url TEXT, source TEXT, meta_json TEXT, updated_at TEXT);
+        CREATE TABLE people_ledger(id TEXT PRIMARY KEY, gh TEXT, yt TEXT, x TEXT, website TEXT, linkedin TEXT, notes TEXT);
+        CREATE TABLE targets(person_id TEXT PRIMARY KEY, state TEXT, prev_state TEXT, cooldown_until TEXT, awaiting_recip INTEGER, is_new INTEGER, tier TEXT);
+        """
+    )
+    nc.executemany(
+        "INSERT INTO people_ledger VALUES (?,?,?,?,?,?,?)",
+        [
+            ("p_x_stop", "", "", "@x_stopped_user", "", "", "Asked not to contact on X"),
+            ("p_yt_cool", "", "https://www.youtube.com/@yt_cooling_chan", "", "", "", "Cooling down on YT"),
+            ("p_li_stop", "", "", "", "", "in/li_stopped_person", "LinkedIn stop"),
+            ("p_gh_collide", "shared_handle", "", "", "", "", "GitHub user stopped"),
+            ("p_x_clean", "", "", "shared_handle", "", "", "Different X user"),
+        ],
+    )
+    nc.executemany(
+        "INSERT INTO targets VALUES (?,?,?,?,?,?,?)",
+        [
+            ("p_x_stop", "HARD_STOP", None, None, 0, 0, "A"),
+            ("p_yt_cool", "COOLDOWN_30D", None, "2099-01-01T00:00:00Z", 0, 0, "B"),
+            ("p_li_stop", "HARD_STOP", None, None, 0, 0, "C"),
+            ("p_gh_collide", "HARD_STOP", None, None, 0, 0, "A"),
+            ("p_x_clean", "VALUE_SHIPPED", None, None, 0, 0, "B"),
+        ],
+    )
+    nc.commit()
+    nc.close()
+
+    wdb = tmp_path / "w_v11_non_gh.db"
+    db.init_db(wdb)
+    conn = db.connect(wdb)
+    try:
+        sync_z0id.sync_from_z0id(conn, nexus)
+        for plat, handle, expect_allowed, expect_state in [
+            ("x", "x_stopped_user", False, "DO_NOT_CONTACT"),
+            ("youtube", "yt_cooling_chan", False, "COOLDOWN_30D"),
+            ("linkedin", "li_stopped_person", False, "DO_NOT_CONTACT"),
+            ("github", "shared_handle", False, "DO_NOT_CONTACT"),
+            ("x", "shared_handle", True, "VALUE_SHIPPED"),
+        ]:
+            eid = graph.find_entity(conn, plat, handle)
+            assert eid is not None, f"Missing {plat}:{handle}"
+            cp = graph.check_contact_policy(conn, eid)
+            assert cp["allowed"] is expect_allowed, f"{plat}:{handle} -> {cp}"
+            assert cp["reciprocity"]["state"] == expect_state
+
+        # Platform isolation: X-only stopped handle does not exist on GitHub
+        assert graph.find_entity(conn, "github", "x_stopped_user") is None
+
+        # Double-sync idempotency
+        c1 = (
+            conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0],
+            conn.execute("SELECT COUNT(*) FROM identities").fetchone()[0],
+        )
+        sync_z0id.sync_from_z0id(conn, nexus)
+        c2 = (
+            conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0],
+            conn.execute("SELECT COUNT(*) FROM identities").fetchone()[0],
+        )
+        assert c1 == c2 == (5, 5)
+    finally:
+        conn.close()
