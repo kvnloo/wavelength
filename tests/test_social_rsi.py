@@ -1575,3 +1575,67 @@ def test_v13_meta_negation_conditionals_headings_and_artifacts() -> None:
     for txt in must_block_rider:
         res = policy.check_license_rider(txt)
         assert res["blocked"] and res["kind"] == "LICENSE_RIDER", f"Expected LICENSE_RIDER for {txt!r}, got {res}"
+
+
+def test_v14_conditional_predicates_meta_negation_and_non_code_artifacts() -> None:
+    """Round-14 root-cause coverage: R13A03 quality-noun state predicates, R13A04 shared
+    conditional agent subjects & passive predicates, R13A06 simple/perfect meta-negation
+    and key-value ban negation, R13A13 non-code artifact scoping, and heading follow-ups."""
+    must_allow = [
+        # R13A03 + quality-noun state predicates
+        "We close Copilot-assisted contributions if regression tests are missing.",
+        "AI-assisted PRs with failing tests or missing documentation will be closed.",
+        "We reject AI-generated patches lacking unit tests.",
+        "LLM-assisted pull requests will be closed when CI checks are broken.",
+        "If an AI PR is missing benchmarks or has no tests, we will close it.",
+        # R13A04 + shared conditional agent subjects & passive/responsibility verbs
+        "AI-generated code that the submitter cannot explain during review will not be merged.",
+        "We close LLM-assisted PRs if the developer fails to respond to review feedback.",
+        "Copilot PRs that cannot be reproduced or verified locally will be rejected.",
+        "Do not submit AI-generated patches that someone refuses to stand behind.",
+        # R13A06 + simple/past/perfect meta-negation & key-value negated ban header
+        "No one forbids using ChatGPT to help draft pull requests in this repo.",
+        "Nobody in this project bans Copilot-assisted patches.",
+        "No one has prohibited AI-assisted contributions here.",
+        "AI Ban: No",
+        "AI-generated PR ban: None",
+        "LLM Restrictions: Lifted",
+        # R13A13 + expanded non-code artifacts (not code PR bans)
+        "Please do not use LLMs to write issue reports or bug templates.",
+        "No ChatGPT-generated bug reports, feature requests, or support replies.",
+        "Do not post LLM-generated code review comments or PR comments.",
+        "Please avoid using AI for pull request review comments or forum posts.",
+        # Heading lookahead with bare permissive paragraph
+        "## AI Ban\n\nAllowed with tests.",
+        "### AI Policy Ban\n\nWelcome!",
+    ]
+    must_block_ai = [
+        # Heading with standalone anaphoric imperative verdict
+        "### LLMs\n\nDo not submit them.",
+        "### AI-Generated Pull Requests\n\nPlease never open them.",
+        # Unconditional overrides & causal rationales still block even with quality words
+        "AI-generated code is banned even if regression tests pass.",
+        "We ban Copilot PRs because regression tests are often missing.",
+        "AI-generated PRs are prohibited, even if the submitter can explain every line.",
+        # Non-code allow + code ban
+        "AI is allowed for bug reports, not for pull requests.",
+        # Key-value direct AI PR ban still blocks
+        "AI-generated PRs: No",
+        "AI Code: Banned",
+        # Universal quantifier with submit (not meta-negation) still blocks
+        "No one may submit ChatGPT-generated pull requests here.",
+    ]
+    must_block_rider = [
+        "Employees of OpenAI are excluded from contributing to this repository.",
+        "Anthropic contractors may not submit pull requests.",
+    ]
+
+    for txt in must_allow:
+        res = policy.check_license_rider(txt)
+        assert res["ok"] and not res["blocked"], f"Expected allow for {txt!r}, got {res}"
+    for txt in must_block_ai:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "AI_BAN", f"Expected AI_BAN for {txt!r}, got {res}"
+    for txt in must_block_rider:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "LICENSE_RIDER", f"Expected LICENSE_RIDER for {txt!r}, got {res}"

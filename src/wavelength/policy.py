@@ -496,7 +496,9 @@ _NOMINAL_VERB_COLLOC_RE = re.compile(
     r"\b(?:"
     r"(?:the|a|an|this|that|these|those|our|their|its|my|your|his|her|no|any|some|every|each|such|"
     r"previous|former|old|prior|existing|strict|blanket|current|active|explicit|formal|official|"
-    r"ai|a\.i\.|llm|llms|gen[\s-]?ai|code|pr|pull|peer|human|manual)\s+"
+    r"ai|a\.i\.|llm|llms|gen[\s-]?ai|chatgpt|claude|copilot|cursor|codex|gemini|bot|agent|"
+    r"generated|assisted|authored|policy|contribution|patch|commit|submission|"
+    r"code|pr|pull|peer|human|manual)\s+"
     r"(?:bans?|uses?|needs?|reviews?|open|bars?|stands?|stays?|wants?)"
     r"|(?:the|a|an|this|that|these|those|our|their|its|my|your|his|her)\s+"
     r"(?:closed|banned|prohibited|lifted|removed|dropped|repealed|revoked|ended|expired)"
@@ -609,7 +611,7 @@ _STANDALONE_VERDICT_BAN_RE = re.compile(
     r"(?:banned|prohibited|forbidden|disallowed|barred|rejected|unacceptable|unwelcome|ineligible|off[\s-]+limits|"
     r"(?:not|never|no\s+longer)\s+(?:accepted|allowed|permitted|welcome|tolerated|merged|eligible|wanted)|"
     r"closed\s+(?:without\s+review|on\s+sight))"
-    r"|(?:please\s+)?(?:do\s+not|don't|never)\s+(?:submit|open|send|use|contribute|file|post)"
+    r"|(?:please\s+)?(?:do\s+not|don't|never)\s+(?:submit|open|send|use|contribute|file|post)(?:\s+(?:it|them|these|those|here))?"
     r")\s*$",
     re.I,
 )
@@ -1001,11 +1003,21 @@ _DOUBLE_NEG_BAN_RE = re.compile(
     r"barriers?|stigma|bias|prejudice|discrimination|harm|trouble|complaints?|"
     r"opposition|resistance|pushback|friction)\s+"
     r"(?:with|to|about|regarding|over|against|if|when|using|having|accepting|allowing)\b"
-    r"|\b(?:nobody|no\s+one)\s+(?:here\s+)?(?:minds?|objects?|cares?|has\s+(?:a|an|any)\s+(?:problem|issue|objection)|"
-    r"(?:(?:is|are|will\s+be)\s+)?(?:ban(?:ning)?|prohibit(?:ing)?|forbid(?:ding)?|reject(?:ing)?|disallow(?:ing)?|block(?:ing)?|bar(?:ring)?|exclud(?:ing)?))\b"
+    r"|\b(?:nobody|no\s+one)\s+(?:here\s+|in\s+this\s+(?:project|repo|repository)\s+)?"
+    r"(?:minds?|objects?|cares?|has\s+(?:a|an|any)\s+(?:problem|issue|objection)|"
+    r"(?:(?:is|are|was|were|has|have|will|would|can|is\s+going\s+to)\s+(?:been\s+|be\s+)?)?"
+    r"(?:ban(?:s|ned|ning)?|prohibit(?:s|ed|ing)?|forbid(?:s|ding|den)?|forbade|"
+    r"reject(?:s|ed|ing)?|disallow(?:s|ed|ing)?|block(?:s|ed|ing)?|"
+    r"bar(?:s|red|ring)?|exclud(?:e|es|ed|ing)|refus(?:e|es|ed|ing)))\b"
     r"|\b(?:do\s+not|don't|never)\s+(?:assume|think|believe|worry|fear|suppose)(?:\s+that)?\s+"
-    r"(?:we|maintainers?|this\s+(?:project|repo|repository)|the\s+team)\s+"
-    r"(?:ban|prohibit|forbid|reject|disallow|block|exclude)\w*\b"
+    r"(?:we|maintainers?|this\s+(?:project|repo|repository)|the\s+(?:team|project|repo|maintainers?))\s+"
+    r"(?:(?:is|are|have|has|will|would)\s+)?"
+    r"(?:ban|prohibit|forbid|reject|disallow|block|exclude|bar|refus)\w*\b"
+    r"|^\s*(?:ai|a\.i\.|llm|llms|gen[\s-]?ai|generative\s+ai)"
+    r"(?:[\s-]+(?:generated|assisted|authored|written))?\s+"
+    r"(?:(?:policy|code|pr|pull\s+request|contribution|patch)\s+)?"
+    r"(?:bans?|prohibitions?|restrictions?|moratoriums?|moratoria|riders?|exclusions?)\s*:\s*"
+    r"(?:no|none|nope|n/?a|false|not\s+applicable|not\s+enforced|lifted|removed)\b"
     r")",
     re.I,
 )
@@ -1016,6 +1028,24 @@ _SUMMARY_DISMISSAL_RE = re.compile(
     re.I,
 )
 
+_COND_AGENT_SUBJ = (
+    r"(?:you|they|he|she|someone|anyone|"
+    r"(?:the\s+|its\s+)?(?:author|contributor|submitter|developer|sender|committer|person|user|opener|proposer)s?)"
+)
+_COND_AGENT_VERB = (
+    r"(?:disclos\w*|review\w*|test\w*|verif\w*|understand\w*|understood|read|check\w*|validat\w*|"
+    r"inspect\w*|audit\w*|explain\w*|own\w*|comprehend\w*|fix\w*|address\w*|resolv\w*|respond\w*|"
+    r"reproduc\w*|maintain\w*|stand\s+behind|vouch\s+for|take\s+responsibility\s+for|"
+    r"follow\s+(?:our\s+|the\s+)?(?:guidelines?|conventions?|style|rules?)|"
+    r"meet\s+(?:our\s+|the\s+)?(?:standards?|quality|requirements?|guidelines?)|"
+    r"comply\s+with\s+(?:our\s+|the\s+)?(?:guidelines?|standards?|requirements?|rules?))"
+)
+_COND_QUALITY_NOUN = (
+    r"(?:(?:unit|regression|integration|automated)\s+)?tests?|test\s+coverage|checks?|ci|builds?|"
+    r"docs?|documentation|explanations?|context|disclosure|attribution|review|verification|"
+    r"repro(?:duction)?|benchmarks?"
+)
+
 _CONDITIONAL_QUALIFIER_RE = re.compile(
     r"\b(?:"
     r"undisclosed|unreviewed|untested|unverified|unattributed|unlabel(?:ed|led)|unexplained|"
@@ -1023,55 +1053,78 @@ _CONDITIONAL_QUALIFIER_RE = re.compile(
     r"drive[\s-]+by|unsupervised|unchecked|blind(?:ly)?|unvetted|unedited|"
     r"without\s+(?:[a-z'-]+\s+){0,3}"
     r"(?:disclos\w+|review\w*|test\w*|verif\w*|understand\w*|attribut\w*|check\w*|validat\w*|inspect\w*|audit\w*|approv\w*|"
-    r"fixes?|explanation|context|justification|human\s+(?:review|oversight|verification)|"
+    r"fixes?|explanations?|context|justification|repro\w*|human\s+(?:review|oversight|verification)|"
     r"being\s+(?:reviewed|tested|verified|checked|understood|disclosed))|"
     r"unless\s+(?:[a-z'-]+\s+){0,7}"
     r"(?:disclos\w+|review\w*|test\w*|verif\w*|underst(?:and\w*|ood)|attribut\w*|check\w*|validat\w*|inspect\w*|audit\w*)|"
-    r"(?:if|when|whenever)\s+(?:(?:they|it|you|the\s+(?:author|contributor|submitter|pr|pull\s+request|patch|commit|code)|"
-    r"contributors?|authors?|submitters?|prs?|pull\s+requests?|code)\s+)?"
+    r"(?:with\s+(?:failing|broken|missing|incomplete|no|zero)\s+|"
+    r"(?:missing|lacking)\s+(?:[a-z'-]+\s+){0,2})"
+    rf"(?:{_COND_QUALITY_NOUN})|"
+    r"(?:with|containing|introducing|having)\s+(?:[a-z'-]+\s+){0,2}"
+    r"(?:hallucinat\w+|fabricat\w+|obvious\s+bugs?|bugs?|errors?|broken\s+code|nonsense|garbage|"
+    r"fake\s+(?:apis?|imports?|tests?|references?))|"
+    r"(?:if|when|whenever)\s+"
+    rf"(?:(?:{_COND_AGENT_SUBJ}|it|the\s+(?:pr|pull\s+request|patch|commit|code)|prs?|pull\s+requests?|code)\s+)?"
     r"(?:(?:are|is|do|does|did|have|has|can|cannot|can't)\s+)?"
     r"(?:not\s+|un|don't\s+|doesn't\s+|haven't\s+|hasn't\s+|can't\s+|cannot\s+)?"
     r"(?:(?:not\s+|un)(?:disclos\w+|review\w*|test\w*|verif\w*|check\w*|validat\w*|vetted)|"
-    r"(?:do\s+not|don't|does\s+not|doesn't|cannot|can't|have\s+not|haven't|has\s+not|hasn't|did\s+not|didn't)\s+"
-    r"(?:disclos\w+|review\w*|test\w*|verif\w*|understand\w*|explain\w*|check\w*))|"
-    r"(?:that|which)\s+(?:you|the\s+(?:author|contributor)|contributors?|authors?)\s+"
-    r"(?:do\s+not|don't|does\s+not|doesn't|cannot|can't|did\s+not|didn't|have\s+not|haven't|has\s+not|hasn't|won't|will\s+not)\s+"
-    r"(?:fully\s+|personally\s+|thoroughly\s+|actually\s+)?"
-    r"(?:understand\w*|review\w*|test\w*|verif\w*|read|check\w*|validat\w*|inspect\w*|audit\w*|explain\w*|own\w*|comprehend\w*)|"
+    r"(?:(?:do\s+not|don't|does\s+not|doesn't|cannot|can't|have\s+not|haven't|has\s+not|hasn't|did\s+not|didn't|"
+    r"won't|will\s+not|fail(?:s|ed|ing)?\s+to|refus(?:e|es|ed|ing)\s+to)\s+)"
+    r"(?:fully\s+|personally\s+|thoroughly\s+|actually\s+|properly\s+|manually\s+)?"
+    rf"{_COND_AGENT_VERB})|"
+    rf"(?:that|which)\s+{_COND_AGENT_SUBJ}\s+"
+    r"(?:do\s+not|don't|does\s+not|doesn't|cannot|can't|did\s+not|didn't|have\s+not|haven't|has\s+not|hasn't|"
+    r"won't|will\s+not|fail(?:s|ed|ing)?\s+to|refus(?:e|es|ed|ing)\s+to)\s+"
+    r"(?:fully\s+|personally\s+|thoroughly\s+|actually\s+|properly\s+|manually\s+)?"
+    rf"{_COND_AGENT_VERB}|"
     r"(?:if|when|whenever|that|which)\s+(?:[a-z0-9'-]+\s+){0,12}"
-    r"(?:has\s+not|hasn't|have\s+not|haven't|was\s+not|wasn't|were\s+not|weren't|is\s+not|isn't|are\s+not|aren't)\s+"
-    r"(?:been\s+)?(?:fully\s+|personally\s+|thoroughly\s+|manually\s+|human[\s-]+)?"
-    r"(?:understood|reviewed|tested|verified|read|checked|validated|inspected|audited|disclosed|vetted|explained)|"
+    r"(?:(?:has\s+not|hasn't|have\s+not|haven't|was\s+not|wasn't|were\s+not|weren't|is\s+not|isn't|are\s+not|aren't)\s+"
+    r"(?:been\s+)?|(?:cannot|can't|could\s+not|couldn't)\s+be\s+)"
+    r"(?:fully\s+|personally\s+|thoroughly\s+|manually\s+|human[\s-]+)?"
+    r"(?:understood|reviewed|tested|verified|read|checked|validated|inspected|audited|disclosed|vetted|explained|reproduced|maintained)|"
     r"(?:pull\s+requests?|prs?|code|patch(?:es)?|commits?|contributions?|submissions?|changes?|diffs?|work|output|text)\s+"
-    r"(?:you|the\s+(?:author|contributor)|contributors?|authors?)\s+"
-    r"(?:do\s+not|don't|does\s+not|doesn't|cannot|can't|haven't|have\s+not|hasn't|has\s+not|didn't|did\s+not)\s+"
-    r"(?:fully\s+|personally\s+|thoroughly\s+)?(?:understand\w*|review\w*|test\w*|verif\w*|explain\w*|read)|"
+    rf"{_COND_AGENT_SUBJ}\s+"
+    r"(?:do\s+not|don't|does\s+not|doesn't|cannot|can't|haven't|have\s+not|hasn't|has\s+not|didn't|did\s+not|"
+    r"won't|will\s+not|fail(?:s|ed|ing)?\s+to|refus(?:e|es|ed|ing)\s+to)\s+"
+    r"(?:fully\s+|personally\s+|thoroughly\s+|actually\s+|properly\s+|manually\s+)?"
+    rf"{_COND_AGENT_VERB}|"
     r"(?:if|when|whenever|that|which)\s+(?:[a-z0-9'._-]+\s+){0,6}"
-    r"(?:fail(?:s|ed|ing)?\s+(?:[a-z0-9'._-]+\s+){0,3}(?:ci|tests?|checks?|builds?|lint(?:ing)?|typecheck\w*|pipelines?|suites?)|"
+    r"(?:fail(?:s|ed|ing)?\s+(?:[a-z0-9'._-]+\s+){0,3}(?:ci|tests?|checks?|builds?|lint(?:ing)?|typecheck\w*|pipelines?|suites?|to\s+(?:pass|compile|build|run|work))|"
     r"break(?:s|ing)?\s+(?:the\s+|our\s+)?(?:ci|tests?|checks?|builds?|pipelines?|suites?)|"
-    r"(?:do(?:es)?\s+not|don't|doesn't|fail(?:s|ed)?\s+to)\s+(?:pass|compile|build|run|work|include\s+tests?|have\s+tests?)|"
+    r"(?:do(?:es)?\s+not|don't|doesn't|fail(?:s|ed)?\s+to)\s+"
+    r"(?:pass|compile|build|run|work|"
+    r"meet\s+(?:our\s+|the\s+)?(?:standards?|quality|requirements?|guidelines?)|"
+    r"follow\s+(?:our\s+|the\s+)?(?:guidelines?|conventions?|style)|"
+    rf"(?:include|have|provide)\s+(?:[a-z'-]+\s+){{0,2}}(?:{_COND_QUALITY_NOUN}))|"
     r"(?:contain(?:s|ing)?|includ(?:e|es|ing)|introduc(?:e|es|ing))\s+(?:[a-z0-9'._-]+\s+){0,3}"
     r"(?:hallucinat\w+|fabricat\w+|obvious\s+bugs?|bugs?|errors?|slop|broken\s+code|nonsense|garbage|fake\s+(?:apis?|imports?|tests?|references?)|unverified\s+code)|"
-    r"lack(?:s|ing)?\s+(?:tests?|test\s+coverage|explanation|context|review|disclosure))"
+    rf"(?:lack(?:s|ing)?|miss(?:es|ing)?|omit(?:s|ting)?|skip(?:s|ping)?)\s+(?:[a-z'-]+\s+){{0,2}}(?:{_COND_QUALITY_NOUN})|"
+    rf"(?:there\s+(?:is|are)\s+no|(?:has|have)\s+no)\s+(?:[a-z'-]+\s+){{0,2}}(?:{_COND_QUALITY_NOUN})|"
+    rf"(?:{_COND_QUALITY_NOUN})\s+(?:is|are|were)\s+(?:missing|absent|lacking|omitted|failing|broken|incomplete|skipped|insufficient|unverified|outdated)|"
+    r"(?:is|are|were)\s+(?:missing|lacking)\s+(?:[a-z'-]+\s+){0,2}"
+    rf"(?:{_COND_QUALITY_NOUN})|"
+    r"(?:is|are)\s+(?:broken|buggy|incomplete|failing|incorrect|invalid|untested|unreviewed|unverified|undisclosed|unexplained|low[\s-]+quality|low[\s-]+effort|non[\s-]+functional|malformed|hallucinated))"
     r")\b",
     re.I,
 )
 
 _CONJ_CONDITIONAL_QUALIFIER_RE = re.compile(
     r"\band\s+"
-    r"(?:(?:you|the\s+(?:author|contributor|submitter|pr|pull\s+request|patch|commit|code)|"
-    r"contributors?|authors?|submitters?|it|they)\s+)?"
+    rf"(?:(?:{_COND_AGENT_SUBJ}|the\s+(?:pr|pull\s+request|patch|commit|code)|it)\s+)?"
     r"(?:"
     r"(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|have\s+not|haven't|has\s+not|hasn't|"
-    r"cannot|can't|are\s+not|aren't|is\s+not|isn't|was\s+not|wasn't|were\s+not|weren't)\s+"
-    r"(?:been\s+)?(?:fully\s+|personally\s+|thoroughly\s+|manually\s+|human[\s-]+)?"
-    r"(?:disclos\w*|review\w*|test\w*|verif\w*|understand\w*|understood|check\w*|validat\w*|"
-    r"inspect\w*|audit\w*|explain\w*|vetted|fix\w*|address\w*|resolv\w*|respond\w*|"
-    r"pass(?:ing)?|compil\w*|build\w*|run(?:ning)?|work\w*|include\s+tests?|have\s+tests?)"
+    r"cannot|can't|won't|will\s+not|fail(?:s|ed|ing)?\s+to|refus(?:e|es|ed|ing)\s+to|"
+    r"are\s+not|aren't|is\s+not|isn't|was\s+not|wasn't|were\s+not|weren't)\s+"
+    r"(?:been\s+|be\s+)?(?:fully\s+|personally\s+|thoroughly\s+|actually\s+|properly\s+|manually\s+|human[\s-]+)?"
+    rf"(?:{_COND_AGENT_VERB}|vetted|"
+    r"pass(?:ing)?|compil\w*|build\w*|run(?:ning)?|work\w*|"
+    rf"(?:include|have|provide)\s+(?:[a-z'-]+\s+){{0,2}}(?:{_COND_QUALITY_NOUN}))"
     r"|fail(?:s|ed|ing)?\s+(?:[a-z0-9'._-]+\s+){0,3}(?:ci|tests?|checks?|builds?|lint(?:ing)?|typecheck\w*|pipelines?|suites?|to\s+(?:pass|compile|build|run|work))"
     r"|break(?:s|ing)?\s+(?:the\s+|our\s+)?(?:ci|tests?|checks?|builds?|pipelines?|suites?)"
-    r"|lack(?:s|ing)?\s+(?:tests?|test\s+coverage|explanation|context|review|disclosure)"
-    r"|(?:has|have)\s+no\s+(?:tests?|test\s+coverage|explanation|review|disclosure)"
+    rf"|(?:lack(?:s|ing)?|miss(?:es|ing)?|omit(?:s|ting)?|skip(?:s|ping)?)\s+(?:[a-z'-]+\s+){{0,2}}(?:{_COND_QUALITY_NOUN})"
+    rf"|(?:has|have|there\s+(?:is|are))\s+no\s+(?:[a-z'-]+\s+){{0,2}}(?:{_COND_QUALITY_NOUN})"
+    rf"|(?:{_COND_QUALITY_NOUN})\s+(?:is|are|were)\s+(?:missing|absent|lacking|omitted|failing|broken|incomplete|skipped|insufficient|unverified|outdated)"
+    r"|(?:is|are)\s+(?:broken|buggy|incomplete|failing|incorrect|invalid|untested|unreviewed|unverified|undisclosed|unexplained|low[\s-]+quality|low[\s-]+effort|non[\s-]+functional|malformed|hallucinated)"
     r"|(?:contain(?:s|ing)?|introduc(?:e|es|ing)|includ(?:e|es|ing))\s+(?:[a-z0-9'._-]+\s+){0,3}"
     r"(?:hallucinat\w+|fabricat\w+|obvious\s+bugs?|bugs?|slop|broken\s+code|nonsense|garbage|fake\s+(?:apis?|imports?|tests?))"
     r")\b",
@@ -1092,13 +1145,16 @@ _PRODUCT_NO_AI_FEATURE_RE = re.compile(
 )
 _NON_CODE_ARTIFACT_RE = re.compile(
     r"\b(?:release\s+notes?|changelogs?|commit\s+messages?|"
-    r"(?:pr|pull\s+request|issue)\s+(?:descriptions?|summaries?|summary|titles?|templates?)|"
+    r"(?:pr|pull\s+request|issue|bug|feature)\s+"
+    r"(?:reports?|descriptions?|summaries?|summary|titles?|templates?|comments?|bod(?:y|ies)|requests?)|"
+    r"(?:code\s+)?review\s+comments?|issue\s+tracker|"
+    r"discussion\s+(?:posts?|comments?|threads?)|forum\s+posts?|support\s+(?:tickets?|replies?)|"
     r"blog\s+posts?|announcements?|marketing\s+copy|security\s+advisor(?:y|ies))\b",
     re.I,
 )
 _CORE_CODE_CONTRIB_RE = re.compile(
-    r"\b(?:(?:pull\s+requests?|prs?)(?!\s+(?:descriptions?|summaries?|summary|titles?|templates?))|"
-    r"code|codebase|patch(?:es)?|"
+    r"\b(?:(?:pull\s+requests?|prs?)(?!\s+(?:descriptions?|summaries?|summary|titles?|templates?|comments?|bod(?:y|ies)|review\s+comments?))|"
+    r"code(?!\s+review\s+comments?)|codebase|patch(?:es)?|"
     r"commits?(?!\s+messages?)|contributions?|submissions?|diffs?|changes?|files?|tests?|work)\b",
     re.I,
 )
@@ -2437,6 +2493,7 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
                 or _DOUBLE_NEG_BAN_RE.search(nxt_p)
                 or _clause_lifts_policy(nxt_p)
                 or (_AI_ACTOR_RE.search(_strip_non_policy_ai(nxt_p)) and _clause_is_net_permissive(nxt_p))
+                or (_clause_is_net_permissive(nxt_p) and not _BAN_VERB_RE.search(nxt_p))
             ):
                 para_hits = []
 
