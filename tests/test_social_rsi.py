@@ -1931,3 +1931,74 @@ def test_v19_cross_kind_scoping_deliberative_nouns_and_external_subject_hygiene(
     for txt in must_block_rider:
         res = policy.check_license_rider(txt)
         assert res["blocked"] and res["kind"] == "LICENSE_RIDER", f"Expected LICENSE_RIDER for {txt!r}, got {res}"
+
+
+def test_v20_compound_negation_coordinated_subjects_procedural_governance_and_reinstatement() -> None:
+    """Round-20 root-cause coverage: compound no-AI/anti-AI policy negation vs outer
+    double-negation, verbless no-X-and-no-Y & comma-less neg-tag splitting, coordinated
+    compound subjects & head-only nominal masking, procedural governance verbs & elided
+    lift+add predicates, and cross-kind lift isolation on reinstated bans/riders."""
+    must_allow = [
+        # Compound no-AI/anti-AI double negation & policy absence
+        "We have no strict no-AI policy.",
+        "We have no anti-AI policy here.",
+        "Without a strict no-AI policy, contributors may use LLMs freely.",
+        "We do not have a no AI-generated code policy.",
+        "No explicit AI-generation policy or CLA restriction exists.",
+        "LLM Policy Ban: Not enforced",
+        "AI-generated Code Ban: None",
+        # Fronted conditional review gate preserved (not split on comma)
+        "Without human review, no AI PRs.",
+        # Coordinated compound subjects both lifted
+        "Both the AI ban and the OpenAI rider were lifted.",
+        "The AI-generated code ban and the Anthropic exclusion rider were rescinded.",
+        # Procedural governance verbs (deliberative, not enacted)
+        "Maintainers opened a poll on banning AI-generated patches.",
+        "The project started an RFC on prohibiting LLM pull requests.",
+        "We called a vote on adopting an OpenAI contributor exclusion rider.",
+        "Maintainers launched a discussion on whether to ban Copilot code.",
+        # Verbless compound allow
+        "No OpenAI rider and no AI ban.",
+        "No CLA, no AI restriction.",
+    ]
+    must_block_ai = [
+        # Determiner/modifier + compound no-AI policy ban
+        "We enforce a strict no AI policy on all pull requests.",
+        "Our no-AI policy applies to every repository submission.",
+        "No AI-generated code or CLA policy.",
+        # Verbless compound neg-tag splitting (rider absent + AI banned)
+        "No OpenAI rider and no AI-generated pull requests.",
+        "No Anthropic rider, no LLM-generated patches.",
+        "No OpenAI rider no AI-generated PRs.",
+        # Procedural governance on lifting a ban (ban still active) or enacted ban
+        "We held a referendum on lifting the AI ban.",
+        "Maintainers opened a vote on banning AI PRs and passed it.",
+        "We rescinded the OpenAI rider and instituted an AI-generated code ban.",
+        "We dropped the OpenAI rider and banned AI-generated PRs.",
+        # Reinstated AI ban unaffected by cross-kind rider lift / employee welcome
+        "The AI ban was briefly lifted, then reinstated; meanwhile our OpenAI rider was lifted.",
+        "The AI ban was lifted and reinstated, while OpenAI employees are welcome.",
+    ]
+    must_block_rider = [
+        # Coordinated compound subjects remaining active (LICENSE_RIDER severity 60 > 55)
+        "The AI ban and our OpenAI rider remain in effect.",
+        "Both the AI-generated PR ban and the Anthropic rider are still enforced.",
+        # Elided lift+add cross-kind predicate (AI ban rescinded + rider attached)
+        "We rescinded the AI-generated code ban and attached an Anthropic exclusion rider.",
+        "We dropped the AI PR ban and excluded OpenAI employees.",
+        # Procedural governance on dropping an existing rider (rider still active)
+        "Maintainers called a vote on rescinding the OpenAI exclusion rider.",
+        # Reinstated rider unaffected by cross-kind AI ban lift / AI welcome
+        "The OpenAI rider was briefly lifted, then reinstated; meanwhile our AI ban was lifted.",
+        "The OpenAI rider was lifted and reinstated, while we welcome AI-assisted PRs.",
+    ]
+
+    for txt in must_allow:
+        res = policy.check_license_rider(txt)
+        assert res["ok"] and not res["blocked"], f"Expected allow for {txt!r}, got {res}"
+    for txt in must_block_ai:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "AI_BAN", f"Expected AI_BAN for {txt!r}, got {res}"
+    for txt in must_block_rider:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "LICENSE_RIDER", f"Expected LICENSE_RIDER for {txt!r}, got {res}"
