@@ -1639,3 +1639,68 @@ def test_v14_conditional_predicates_meta_negation_and_non_code_artifacts() -> No
     for txt in must_block_rider:
         res = policy.check_license_rider(txt)
         assert res["blocked"] and res["kind"] == "LICENSE_RIDER", f"Expected LICENSE_RIDER for {txt!r}, got {res}"
+
+
+def test_v15_structural_clause_generalization() -> None:
+    """Round-15 structural root-cause coverage: unified conditional subordinators & reduced
+    participials, masked non-code artifact vs core-code check, unspaced em-dash & trailing-adverb
+    elliptical negation, generalized temporal-sequence splits & deliberative continuations,
+    seasonal/relative lift preservation vs same-clause reinstatement, and expanded rider headers."""
+    must_allow = [
+        # R14A09 + unified conditional subordinators (where/in which/whose) & reduced participials
+        "We close AI-generated PRs where the author did not run local tests.",
+        "LLM-assisted pull requests in which the developer cannot defend the changes will be closed.",
+        "Copilot PRs whose submitter refuses to answer review questions are rejected.",
+        "AI-generated PRs not reviewed by a human will be closed.",
+        "LLM patches not accompanied by unit tests will not be merged.",
+        "We reject AI-generated code unless the author can justify every change.",
+        # R14A15 + masked non-code artifact scoping (including verb 'file')
+        "Please do not use ChatGPT to file bug reports.",
+        "Do not use LLMs to draft feature requests or support tickets.",
+        "No Copilot-generated commit messages or issue descriptions.",
+        # Generalized temporal sequence + deliberative rejection
+        "We debated banning AI PRs, then decided against it.",
+        "We considered prohibiting LLM patches, and then voted down the proposal.",
+        # Seasonal & parenthetical/relative lift preservation
+        "We had an AI ban, which was lifted last spring.",
+        "We had an AI ban (which was lifted last spring).",
+        "We banned AI PRs last fall, and started accepting them this spring.",
+        "AI PRs, which we stopped accepting last year, are now welcome.",
+        # Maintainer auto-tooling note
+        "Our maintainers don't use AI to auto-close pull requests.",
+        # Negated expanded rider header
+        "MIT, no OpenAI employee exclusion.",
+    ]
+    must_block_ai = [
+        # R14B11 + unspaced em-dash, trailing scope adverbs, and non-code vs code scoped ellipsis
+        "Human PRs are welcome\u2014AI PRs are not.",
+        "Human commits are welcome; Copilot commits are not here.",
+        "Human bugfixes are welcome; AI-generated bugfixes are not.",
+        "ChatGPT is fine for docs, code PRs are not.",
+        # R14B13 + deliberative rejection of permissive policy & deliberative adoption of ban
+        "We debated allowing AI PRs, then decided against it.",
+        "We debated banning AI PRs, then went ahead with it.",
+        "We considered prohibiting LLM patches, and then enacted the restriction.",
+        # Finite passive negation is NOT a reduced participial conditional
+        "AI-generated PRs are not reviewed by a human and are rejected.",
+        # Negated relative lift and same-clause reinstatement still block
+        "We had an AI ban, which was not lifted last spring.",
+        "The AI ban, which was lifted last spring, was reinstated this fall.",
+        "We allowed AI PRs last fall, and stopped accepting them this spring.",
+        # Policy-violation phrasing
+        "Submitting AI-generated PRs violates our contribution policy.",
+    ]
+    must_block_rider = [
+        "MIT with OpenAI employee exclusion.",
+        "Apache-2.0 with Anthropic contractor exclusion.",
+    ]
+
+    for txt in must_allow:
+        res = policy.check_license_rider(txt)
+        assert res["ok"] and not res["blocked"], f"Expected allow for {txt!r}, got {res}"
+    for txt in must_block_ai:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "AI_BAN", f"Expected AI_BAN for {txt!r}, got {res}"
+    for txt in must_block_rider:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "LICENSE_RIDER", f"Expected LICENSE_RIDER for {txt!r}, got {res}"
