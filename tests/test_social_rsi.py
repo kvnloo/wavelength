@@ -1509,3 +1509,69 @@ def test_v12_quantifiers_aspect_qa_scoped_riders_conditionals_and_deliberative()
     for txt in must_block_rider:
         res = policy.check_license_rider(txt)
         assert res["blocked"] and res["kind"] == "LICENSE_RIDER", f"Expected LICENSE_RIDER for {txt!r}, got {res}"
+
+
+def test_v13_meta_negation_conditionals_headings_and_artifacts() -> None:
+    """Round-13 root-cause coverage: R12A14 conjunctive/passive conditionals, R12B16
+    elided-subject & deliberative adoption/rejection, meta-negation, product-feature
+    disclaimers, non-code artifact scoping, human-crafted phrasing, key-value & Markdown
+    heading Q&A lookahead, and AI-company coding-agent vs entity-rider separation."""
+    must_allow = [
+        # R12A14 & passive conditional quality gates
+        "If a patch was written by an LLM and fails CI without fixes, it will be closed.",
+        "AI-generated PRs that have not been manually verified will be rejected.",
+        "We reject AI-assisted PRs if unit tests do not pass.",
+        # Meta-negation & deliberative rejection of a ban
+        "No one is banning Copilot PRs here.",
+        "Nobody is prohibiting LLM-assisted patches in this project.",
+        "Do not assume we ban AI-assisted pull requests.",
+        "We debated banning AI patches and decided against it.",
+        # Relative-clause lift
+        "We had an AI ban, which was lifted last spring.",
+        # Product / runtime no-AI feature disclaimers
+        "This codebase uses no AI libraries or LLM dependencies.",
+        "Zero AI features are bundled in this CLI tool.",
+        # Non-code artifact restrictions only (not code contributions)
+        "No AI-generated issue descriptions or PR summaries please.",
+        "Please do not use ChatGPT for PR titles or bug report templates.",
+        # Neutral verbless ban-topic Markdown heading negated/opened by following paragraph
+        "### AI Ban\n\nNo.",
+        "### AI Ban\n\nNone.",
+        "### AI Ban\n\nWe do not ban AI PRs.",
+        "### AI Ban\n\nAI-generated PRs are welcome.",
+    ]
+    must_block_ai = [
+        # R12B16 elided-subject & deliberative ban adoption / permissive rejection
+        "Maintainers debated prohibiting AI-generated PRs, and ultimately prohibited them.",
+        "We considered a ban on LLM patches and adopted the ban.",
+        "We debated allowing AI patches and decided against it.",
+        # Human-only / human-crafted phrasing
+        "Submit only code you wrote yourself without LLMs.",
+        "All pull requests must be human-crafted.",
+        # Trailing bare negation & key-value no
+        "Human commits are accepted, LLM commits are not.",
+        "AI-generated PRs: No",
+        # Markdown headings followed by affirmative ban or standalone verdict
+        "### AI Ban\n\nYes.",
+        "### LLMs\n\nNo.",
+        "### Generative AI\n\nDo not submit.",
+        "### No AI PRs\n\nPlease read before opening a pull request.",
+        # Non-code allow vs core-code ban
+        "AI is fine for issue descriptions, just no AI-generated code patches.",
+        # AI-company model/agent coding output (AI_BAN, not LICENSE_RIDER)
+        "Pull requests produced by OpenAI's Codex agent are not accepted.",
+    ]
+    must_block_rider = [
+        "Contributions from OpenAI staff are prohibited under this license.",
+        "Anthropic engineers are excluded from submitting patches here.",
+    ]
+
+    for txt in must_allow:
+        res = policy.check_license_rider(txt)
+        assert res["ok"] and not res["blocked"], f"Expected allow for {txt!r}, got {res}"
+    for txt in must_block_ai:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "AI_BAN", f"Expected AI_BAN for {txt!r}, got {res}"
+    for txt in must_block_rider:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "LICENSE_RIDER", f"Expected LICENSE_RIDER for {txt!r}, got {res}"
