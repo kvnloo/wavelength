@@ -12,7 +12,13 @@ from urllib.parse import quote
 
 from . import graph
 from .db import utcnow
-from .policy import REPO_POLICY_SEVERITY, has_sensitive_material, sanitize_public_text
+from .policy import (
+    _AUDITED_OPEN_TIERS,
+    REPO_POLICY_SEVERITY,
+    check_license_rider,
+    has_sensitive_material,
+    sanitize_public_text,
+)
 
 PRIVATE_PLATFORMS = {"email", "phone", "sms", "imessage", "whatsapp", "signal", "telegram_phone"}
 URL_PLATFORMS = {"website", "url", "homepage", "blog"}
@@ -91,6 +97,21 @@ def _parse_json_list(raw: str | None) -> list[str]:
     except ValueError:
         pass
     return []
+
+
+def _effective_repo_policy_tier(raw_tier: str | None, raw_note: str | None) -> str:
+    """Return effective policy tier for one source row, escalating unaudited/non-open blocking notes."""
+    tier = str(raw_tier or "").strip().upper()
+    if tier.startswith("POLICY:"):
+        tier = tier[7:].strip()
+    note = str(raw_note or "").strip()
+    if note and tier not in _AUDITED_OPEN_TIERS:
+        lic = check_license_rider(note)
+        if lic["blocked"] and lic["kind"]:
+            cand = str(lic["kind"]).upper()
+            if REPO_POLICY_SEVERITY.get(cand, 0) > REPO_POLICY_SEVERITY.get(tier, -1):
+                return cand
+    return tier
 
 
 def _merge_repo_policy_topics(
@@ -226,6 +247,7 @@ def sync_from_z0id(
         repo_topics_map: dict[str, list[str]] = {}
         synced_policy_repos: set[str] = set()
         nexus_desc_repos: set[str] = set()
+        nexus_open_tier_repos: set[str] = set()
         for r in conn.execute("SELECT repo, topics_json FROM repo_intel").fetchall():
             rk = str(r[0]).lower()
             repo_canonical[rk] = str(r[0])
@@ -597,14 +619,21 @@ def sync_from_z0id(
                     rk = repo_clean.lower()
                     canonical_repo = repo_canonical.setdefault(rk, repo_clean)
                     lang_clean, _ = sanitize_public_text(str(row["lang"] or ""), max_len=40)
-                    desc_clean, d_ch = sanitize_public_text(str(row["descr"] or ""), max_len=240)
+                    raw_descr = str(row["descr"] or "")
+                    desc_clean, d_ch = sanitize_public_text(raw_descr, max_len=240)
                     if d_ch:
                         counters["redacted_fields"] += 1
                     if desc_clean:
                         nexus_desc_repos.add(rk)
                     tier_clean, _ = sanitize_public_text(str(row["policy_tier"] or ""), max_len=40)
+                    raw_tier_norm = tier_clean.strip().upper()
+                    if raw_tier_norm.startswith("POLICY:"):
+                        raw_tier_norm = raw_tier_norm[7:].strip()
+                    if raw_tier_norm in _AUDITED_OPEN_TIERS:
+                        nexus_open_tier_repos.add(rk)
+                    eff_tier = _effective_repo_policy_tier(tier_clean, raw_descr)
                     merged_topics, best_tier = _merge_repo_policy_topics(
-                        repo_topics_map.get(rk, []), tier_clean
+                        repo_topics_map.get(rk, []), eff_tier
                     )
                     repo_topics_map[rk] = merged_topics
                     if best_tier and best_tier != "UNAUDITED":
@@ -858,21 +887,35 @@ def sync_from_z0id(
                                 rk = repo_c.lower()
                                 canonical_repo = repo_canonical.setdefault(rk, repo_c)
                                 lang_c, _ = sanitize_public_text(str(row["language"] or ""), max_len=40)
-                                note_c, n_ch = sanitize_public_text(str(row["policy_note"] or ""), max_len=240)
+                                raw_note = str(row["policy_note"] or "")
+                                note_c, n_ch = sanitize_public_text(raw_note, max_len=240)
                                 if n_ch:
                                     counters["redacted_fields"] += 1
                                 pol_c, _ = sanitize_public_text(str(row["ai_policy"] or ""), max_len=40)
+                                pol_norm = pol_c.strip().upper()
+                                if pol_norm.startswith("POLICY:"):
+                                    pol_norm = pol_norm[7:].strip()
+                                eff_pol = _effective_repo_policy_tier(pol_c, raw_note)
                                 merged_topics, best_tier = _merge_repo_policy_topics(
-                                    repo_topics_map.get(rk, []), pol_c
+                                    repo_topics_map.get(rk, []), eff_pol
                                 )
                                 repo_topics_map[rk] = merged_topics
                                 if best_tier and best_tier != "UNAUDITED":
                                     synced_policy_repos.add(rk)
-                                desc_update_expr = (
-                                    "COALESCE(NULLIF(repo_intel.description, ''), excluded.description)"
-                                    if rk in nexus_desc_repos
-                                    else "COALESCE(NULLIF(excluded.description, ''), repo_intel.description)"
-                                )
+                                note_for_desc = note_c
+                                if (
+                                    pol_norm in _AUDITED_OPEN_TIERS
+                                    and best_tier not in _AUDITED_OPEN_TIERS
+                                    and note_c
+                                    and check_license_rider(note_c)["blocked"]
+                                ):
+                                    note_for_desc = ""
+                                if rk in nexus_open_tier_repos and best_tier not in _AUDITED_OPEN_TIERS:
+                                    desc_update_expr = "excluded.description"
+                                elif rk in nexus_desc_repos:
+                                    desc_update_expr = "COALESCE(NULLIF(repo_intel.description, ''), excluded.description)"
+                                else:
+                                    desc_update_expr = "COALESCE(NULLIF(excluded.description, ''), repo_intel.description)"
                                 conn.execute(
                                     "INSERT INTO repo_intel"
                                     "(repo, stars, language, description, topics_json, updated_at) "
@@ -884,13 +927,13 @@ def sync_from_z0id(
                                     "topics_json=excluded.topics_json, "
                                     "updated_at=excluded.updated_at",
                                     (
-                                canonical_repo,
-                                int(row["stars"] or 0),
-                                lang_c,
-                                note_c,
-                                json.dumps(merged_topics),
-                                now,
-                            ),
+                                        canonical_repo,
+                                        int(row["stars"] or 0),
+                                        lang_c,
+                                        note_for_desc,
+                                        json.dumps(merged_topics),
+                                        now,
+                                    ),
                                 )
                                 counters["wide_repos_synced"] += 1
             finally:

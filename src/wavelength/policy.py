@@ -553,9 +553,10 @@ _HUMAN_ONLY_RE = re.compile(
 _AUDITED_OPEN_TIERS: frozenset[str] = frozenset({"OPEN_STANDARD", "AI_NATIVE_OPEN", "CLA_MIRROR"})
 
 REPO_POLICY_SEVERITY: dict[str, int] = {
-    "BLOCKED": 50,
-    "AI_BAN": 45,
-    "AI_BAN_STUDY_ONLY": 40,
+    "LICENSE_RIDER": 60,
+    "AI_BAN": 55,
+    "AI_BAN_STUDY_ONLY": 50,
+    "BLOCKED": 45,
     "COOLDOWN": 30,
     "CLA_MIRROR": 20,
     "STRICT_DISCLOSURE": 15,
@@ -570,6 +571,8 @@ def policy_tier_block(tier: str | None) -> str | None:
     raw = str(tier or "").strip().upper()
     if raw.startswith("POLICY:"):
         raw = raw[7:].strip()
+    if raw == "LICENSE_RIDER":
+        return "LICENSE_RIDER"
     if raw in ("AI_BAN", "AI_BAN_STUDY_ONLY"):
         return "AI_BAN"
     if raw == "BLOCKED":

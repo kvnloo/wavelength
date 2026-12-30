@@ -1022,3 +1022,162 @@ def test_v8_prohibition_nouns_html_br_and_fronted_historical_reversal() -> None:
     for txt in allows:
         res = policy.check_license_rider(txt)
         assert res["ok"] and res["kind"] is None, f"Expected allow for {txt!r}, got {res}"
+
+
+def test_v9_sync_z0id_escalates_unaudited_blocking_notes_across_nexus_and_wide(tmp_path):
+    """sync_z0id preserves blocking notes across nexus.db + wide_net.db without truncating or poisoning audited tiers."""
+    nexus = tmp_path / "nexus.db"
+    nc = sqlite3.connect(nexus)
+    long_ban_note = ("Context " * 38) + "We do not accept AI-generated pull requests."
+    assert len(long_ban_note) > 240
+    nc.executescript(
+        """
+        CREATE TABLE entities(
+            id TEXT PRIMARY KEY, kind TEXT, label TEXT, url TEXT,
+            source TEXT, meta_json TEXT, updated_at TEXT
+        );
+        CREATE TABLE repo_intel(
+            repo TEXT PRIMARY KEY, stars INTEGER, language TEXT,
+            policy_tier TEXT, policy_note TEXT, updated_at TEXT
+        );
+        """
+    )
+    nc.executemany(
+        "INSERT INTO repo_intel VALUES (?,?,?,?,?,?)",
+        [
+            (
+                "acme/vibe-shadowed",
+                1000,
+                "Python",
+                "COOLDOWN",
+                "CONTRIBUTING.md: does not accept pull requests from the community",
+                "2026-12-29T00:00:00Z",
+            ),
+            (
+                "acme/wide-rider",
+                800,
+                "Rust",
+                "COOLDOWN",
+                "Cooling down temporarily",
+                "2026-12-29T00:00:00Z",
+            ),
+            (
+                "acme/long-note-ban",
+                600,
+                "Go",
+                "STRICT_DISCLOSURE",
+                long_ban_note,
+                "2026-12-29T00:00:00Z",
+            ),
+            (
+                "acme/open-then-blocked",
+                500,
+                "Rust",
+                "OPEN_STANDARD",
+                "Legacy note mentions no AI PRs previously",
+                "2026-12-29T00:00:00Z",
+            ),
+            (
+                "acme/cooldown-empty-wide-open",
+                400,
+                "Go",
+                "COOLDOWN",
+                "",
+                "2026-12-29T00:00:00Z",
+            ),
+            (
+                "acme/blocked-vs-ai-ban",
+                300,
+                "C++",
+                "BLOCKED",
+                "Hostile maintainer",
+                "2026-12-29T00:00:00Z",
+            ),
+        ],
+    )
+    nc.commit()
+    nc.close()
+
+    wide = tmp_path / "wide_net.db"
+    wc_src = sqlite3.connect(wide)
+    wc_src.executescript(
+        """
+        CREATE TABLE wide_repos(
+            repo TEXT PRIMARY KEY, lang TEXT, stars INTEGER,
+            ai_policy TEXT, policy_note TEXT, updated_at TEXT
+        );
+        """
+    )
+    wc_src.executemany(
+        "INSERT INTO wide_repos VALUES (?,?,?,?,?,?)",
+        [
+            (
+                "acme/vibe-shadowed",
+                "Python",
+                1200,
+                "UNAUDITED",
+                "Frontier 2026-12-16 | MODE_D_NO_POST | AI restriction or local hold | UNSPECIFIED",
+                "2026-12-29T00:00:00Z",
+            ),
+            (
+                "acme/wide-rider",
+                "Rust",
+                900,
+                "UNAUDITED",
+                "Employees of OpenAI are prohibited from contributing to this project.",
+                "2026-12-29T00:00:00Z",
+            ),
+            (
+                "acme/open-then-blocked",
+                "Rust",
+                550,
+                "BLOCKED",
+                "Hostile maintainer",
+                "2026-12-29T00:00:00Z",
+            ),
+            (
+                "acme/cooldown-empty-wide-open",
+                "Go",
+                450,
+                "OPEN_STANDARD",
+                "Legacy note mentions no AI PRs previously",
+                "2026-12-29T00:00:00Z",
+            ),
+            (
+                "acme/blocked-vs-ai-ban",
+                "C++",
+                350,
+                "AI_BAN",
+                "No AI contributions",
+                "2026-12-29T00:00:00Z",
+            ),
+        ],
+    )
+    wc_src.commit()
+    wc_src.close()
+
+    wdb = tmp_path / "w_v9.db"
+    db.init_db(wdb)
+    conn = db.connect(wdb)
+    try:
+        sync_z0id.sync_from_z0id(conn, nexus, wide_db_path=wide)
+        # Double-sync idempotency check
+        topics_before = {
+            r["repo"]: (r["topics_json"], r["description"])
+            for r in conn.execute("SELECT repo, topics_json, description FROM repo_intel").fetchall()
+        }
+        sync_z0id.sync_from_z0id(conn, nexus, wide_db_path=wide)
+        topics_after = {
+            r["repo"]: (r["topics_json"], r["description"])
+            for r in conn.execute("SELECT repo, topics_json, description FROM repo_intel").fetchall()
+        }
+        assert topics_after == topics_before
+
+        assert policy.check_repo_policy(conn, "acme/vibe-shadowed")["kind"] == "AI_BAN"
+        assert policy.check_repo_policy(conn, "acme/wide-rider")["kind"] == "LICENSE_RIDER"
+        assert policy.check_repo_policy(conn, "acme/long-note-ban")["kind"] == "AI_BAN"
+        assert policy.check_repo_policy(conn, "acme/open-then-blocked")["kind"] == "REPO_BLOCKED"
+        assert policy.check_repo_policy(conn, "acme/cooldown-empty-wide-open")["kind"] == "REPO_COOLDOWN"
+        assert policy.check_repo_policy(conn, "acme/blocked-vs-ai-ban")["kind"] == "AI_BAN"
+    finally:
+        conn.close()
