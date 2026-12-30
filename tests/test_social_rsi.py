@@ -1814,3 +1814,57 @@ def test_v17_structural_generalization_deliberative_polarity_and_riders() -> Non
     for txt in must_block_rider:
         res = policy.check_license_rider(txt)
         assert res["blocked"] and res["kind"] == "LICENSE_RIDER", f"Expected LICENSE_RIDER for {txt!r}, got {res}"
+
+
+def test_v18_standalone_deliberation_external_contrasts_and_insider_exceptions() -> None:
+    """Round-18 root-cause coverage: standalone/existential deliberative noun phrases
+    (adopted vs unadopted vs lifted), intra/cross-sentence external-subject contrast
+    cancellation for both AI bans and license riders, insider-only vs actionable
+    contributor gates, and slash-list/audit-note negation precision."""
+    must_allow = [
+        "Survey about banning AI-generated code in this repo.",
+        "There is a survey on banning AI-generated code.",
+        "RFC: proposal to forbid AI-generated submissions (not yet adopted).",
+        "Proposal to lift the AI ban was adopted.",
+        "Proposal to lift the AI ban (adopted).",
+        "Proposal to drop the OpenAI license rider was adopted.",
+        "Proposal to require an OpenAI license rider.",
+        "Gentoo bans AI-generated code, whereas we welcome it.",
+        "Gentoo bans AI-generated code. We welcome it.",
+        "Debian prohibits LLM contributions, while this project welcomes them.",
+        "Gentoo has an OpenAI license rider; we do not do so.",
+        "Gentoo excludes Anthropic from its license, whereas we use plain MIT.",
+        "Upstream added an Anthropic exclusion rider, while we remain pure Apache-2.0.",
+        "AI-generated PRs are prohibited unless pre-approved by a maintainer.",
+        "Live repo checked: Apache-2.0, zero CLA/DCO/AI-ban, bug fixes welcome.",
+        "No AI-use or disclosure rule found.",
+    ]
+    must_block_ai = [
+        "Proposal to ban AI PRs was adopted.",
+        "Vote to prohibit AI code passed.",
+        "RFC: proposal to forbid AI-generated submissions (adopted).",
+        "Proposal to lift the AI ban.",
+        "Proposal to ban AI PRs; we later adopted it.",
+        "Issue #123: AI-generated PRs are banned.",
+        "Gentoo bans AI-generated code, whereas we welcome human PRs.",
+        "AI-generated code is banned, whereas we welcome AI-drafted docs.",
+        "Gentoo bans AI-generated code, and we do too.",
+        "We ban AI-generated code, whereas Gentoo welcomes it.",
+        "AI-generated PRs are prohibited unless authored by core maintainers.",
+        "No AI-generated contributions except from core maintainers.",
+    ]
+    must_block_rider = [
+        "Proposal to adopt an OpenAI license rider was ratified.",
+        "Proposal to drop the OpenAI license rider.",
+        "Gentoo has an OpenAI license rider; we do too.",
+    ]
+
+    for txt in must_allow:
+        res = policy.check_license_rider(txt)
+        assert res["ok"] and not res["blocked"], f"Expected allow for {txt!r}, got {res}"
+    for txt in must_block_ai:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "AI_BAN", f"Expected AI_BAN for {txt!r}, got {res}"
+    for txt in must_block_rider:
+        res = policy.check_license_rider(txt)
+        assert res["blocked"] and res["kind"] == "LICENSE_RIDER", f"Expected LICENSE_RIDER for {txt!r}, got {res}"
