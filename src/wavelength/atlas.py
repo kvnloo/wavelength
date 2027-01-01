@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import sqlite3
 from typing import Any
 from urllib.parse import quote
@@ -21,13 +22,20 @@ from .policy import _PHONE_RE as PHONE_RE
 SAFE_URL_RE = re.compile(r"^(?:https?://|/(?!/)|\.{1,2}/|#)", re.I)
 
 CREATOR_PLATFORMS = {"youtube", "bluesky", "mastodon"}
+DRAFT_PLATFORMS = {"github", "x", "linkedin", "facebook", "bluesky", "mastodon"}
 DANGEROUS_URI_RE = re.compile(r"(?:^|\s)(?:javascript|vbscript|data|file)\s*:", re.I)
 
 
 def _is_public_ident(ident: Any) -> bool:
+    plat = str(ident["platform"] or "").strip().lower()
+    handle = str(ident["handle"] or "")
     return (
-        str(ident["platform"]).lower() not in PRIVATE_PLATFORMS
-        and not DANGEROUS_URI_RE.search(str(ident["handle"] or ""))
+        bool(plat)
+        and plat not in PRIVATE_PLATFORMS
+        and not _has_pii(plat)
+        and not _has_pii(handle)
+        and not DANGEROUS_URI_RE.search(plat)
+        and not DANGEROUS_URI_RE.search(handle)
     )
 PRIVATE_PLATFORMS = {"email", "phone", "sms", "imessage", "whatsapp", "signal", "telegram_phone"}
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
@@ -56,6 +64,7 @@ PLATFORM_LABELS: dict[str, str] = {
     "github": "GitHub",
     "x": "X",
     "linkedin": "LinkedIn",
+    "facebook": "Facebook",
     "youtube": "YouTube",
     "bluesky": "Bluesky",
     "mastodon": "Mastodon",
@@ -85,7 +94,7 @@ def _clean_repo(repo: str) -> str:
 
 def _safe_url(url: str) -> str:
     u = str(url or "").strip()
-    if not SAFE_URL_RE.match(u) or EMAIL_RE.search(u):
+    if not SAFE_URL_RE.match(u) or _has_pii(u):
         return ""
     return u
 
@@ -163,10 +172,10 @@ def export_atlas(
 ) -> dict[str, Any]:
     """Build a Radial Atlas document across repos, people, creators and opportunities.
 
-    Passing ``limit=0`` or ``limit=None`` exports uncapped (up to 20,000 items).
+    Passing ``limit=0`` or ``limit=None`` exports uncapped (up to 50,000 items).
     Setting ``include_all_creators=True`` guarantees all creators/channels are retained.
     """
-    max_cap = 20000
+    max_cap = 50000
     if limit is None or int(limit) <= 0:
         effective_limit = max_cap
     else:
@@ -196,10 +205,16 @@ def export_atlas(
         targets_by_eid[row["entity_id"]] = dict(row)
 
     neighbors: dict[int, set[int]] = {}
-    for row in conn.execute("SELECT src_id, dst_id FROM graph_edges").fetchall():
+    fb_eids: set[int] = {
+        int(r[0])
+        for r in conn.execute("SELECT entity_id FROM sync_map WHERE source_key LIKE 'person:fb:%'").fetchall()
+    }
+    for row in conn.execute("SELECT src_id, dst_id, kind FROM graph_edges").fetchall():
         s_id, d_id = row["src_id"], row["dst_id"]
         neighbors.setdefault(s_id, set()).add(d_id)
         neighbors.setdefault(d_id, set()).add(s_id)
+        if str(row["kind"] or "").startswith("facebook_"):
+            fb_eids.add(d_id)
 
     touches_by_eid: dict[int, list[dict[str, Any]]] = {}
     for row in conn.execute(
@@ -261,7 +276,10 @@ def export_atlas(
         grp = entity_group[eid]
         item_id = entity_item_id[eid]
         idents = identities_by_eid.get(eid, [])
-        plats = sorted({i["platform"].lower() for i in idents if _is_public_ident(i)})
+        plat_set = {i["platform"].lower() for i in idents if _is_public_ident(i)}
+        if eid in fb_eids or any(t["channel"] == "facebook" for t in touches_by_eid.get(eid, [])):
+            plat_set.add("facebook")
+        plats = sorted(plat_set)
         recip = graph.check_reciprocity(conn, eid)
         recip_by_eid[eid] = recip
         state = recip["state"]
@@ -307,9 +325,9 @@ def export_atlas(
 
         links: list[dict[str, str]] = []
         for i in idents:
-            p = i["platform"].lower()
-            if p in PRIVATE_PLATFORMS:
+            if not _is_public_ident(i):
                 continue
+            p = i["platform"].lower()
             handle_clean = _scrub(i["handle"], 80)
             proof_clean = _scrub(i["proof"], 120)
             href = _platform_url(p, i["handle"], i.get("url", ""))
@@ -326,9 +344,9 @@ def export_atlas(
 
         evidence: list[dict[str, Any]] = []
         for i in idents:
-            p = i["platform"].lower()
-            if p in PRIVATE_PLATFORMS:
+            if not _is_public_ident(i):
                 continue
+            p = i["platform"].lower()
             handle_clean = _scrub(i["handle"], 80)
             proof_clean = _scrub(i["proof"], 120)
             evidence.append({
@@ -359,10 +377,13 @@ def export_atlas(
         plat_summary = ", ".join(PLATFORM_LABELS.get(p, p) for p in plats) or "Local"
         state_pretty = state.replace("_", " ").title()
         sub_line = bio or f"{plat_summary} · {state_pretty}"
+        reason_clean = _scrub(recip["reason"], 220)
         if recip["can_dm"]:
-            next_action = f"Ready for a draft-only note ({recip['reason']})."
+            next_action = f"Ready for a draft-only note ({reason_clean})."
+        elif state in {"DO_NOT_CONTACT", "COOLDOWN_30D", "AWAITING_RECIP"}:
+            next_action = f"Hold: {reason_clean}."
         else:
-            next_action = f"Hold DM: {recip['reason']}. Ship value publicly first."
+            next_action = f"Hold DM: {reason_clean}."
 
         items.append({
             "id": item_id,
@@ -630,16 +651,34 @@ def export_atlas(
             "src": "wavelength",
         })
 
+    owner_eid = graph.owner_entity(conn)
     for e in entities:
         eid = e["id"]
-        if eid not in entity_item_id:
+        if eid not in entity_item_id or (owner_eid is not None and eid == owner_eid):
             continue
         recip = recip_by_eid[eid]
         if not recip["can_dm"]:
             continue
         idents = identities_by_eid.get(eid, [])
-        gh = next((i["handle"] for i in idents if i["platform"] == "github"), "")
+        gh = next((i["handle"] for i in idents if i["platform"] == "github" and _is_public_ident(i)), "")
         gh_clean = _scrub(gh, 80)
+        primary_ident = next(
+            (i for i in idents if _is_public_ident(i) and i["platform"].lower() in DRAFT_PLATFORMS),
+            None,
+        )
+        opp_plats = {i["platform"].lower() for i in idents if _is_public_ident(i)}
+        if eid in fb_eids or any(t["channel"] == "facebook" for t in touches_by_eid.get(eid, [])):
+            opp_plats.add("facebook")
+        if gh_clean:
+            draft_cmd = f"wavelength draft {shlex.quote(gh_clean)}"
+        elif primary_ident is not None:
+            p_clean = primary_ident["platform"].lower()
+            h_clean = _scrub(primary_ident["handle"], 80)
+            draft_cmd = f"wavelength draft --platform {shlex.quote(p_clean)} {shlex.quote(h_clean)}"
+        elif "facebook" in opp_plats:
+            draft_cmd = f"wavelength draft --platform facebook {shlex.quote(f'#{eid}')}"
+        else:
+            draft_cmd = f"wavelength draft {shlex.quote(f'#{eid}')}"
         raw_target_repo = next(iter(sorted(repos_by_handle.get(gh.lower(), set()))), "") if gh else ""
         target_repo = _clean_repo(raw_target_repo) if raw_target_repo else "Direct"
         related = [entity_item_id[eid]]
@@ -647,10 +686,11 @@ def export_atlas(
             related.append(f"repo:{target_repo}")
         name_clean = _scrub(e["name"], 60)
         state_pretty = recip["state"].replace("_", " ").title()
+        reason_clean = _scrub(recip["reason"], 220)
         items.append({
             "id": f"opp:warm:{eid}",
             "name": f"Warm check-in · {name_clean}",
-            "sub": f"{state_pretty} · {recip['reason']}",
+            "sub": f"{state_pretty} · {reason_clean}",
             "path": [
                 ["opportunities", "Opportunities"],
                 ["warm-outreach", "Warm Outreach"],
@@ -661,23 +701,19 @@ def export_atlas(
             "kind": "opportunity",
             "state": recip["state"],
             "can_dm": True,
-            "platforms": sorted({
-                i["platform"].lower()
-                for i in idents
-                if _is_public_ident(i)
-            }),
+            "platforms": sorted(opp_plats),
             "proof_count": len(idents),
-            "next_action": f"Draft a concise note via `wavelength draft {gh_clean or name_clean}` (draft-only).",
+            "next_action": f"Draft a concise note via `{draft_cmd}` (draft-only).",
             "related": related,
             "links": _handoff_links(name_clean),
             "evidence": [{
                 "tag": "Reciprocity",
                 "tone": "#63c78a",
-                "title": recip["reason"],
+                "title": reason_clean,
                 "meta": recip["state"],
                 "src": _iso_date(e["updated_at"]),
             }],
-            "text": f"{name_clean} is eligible for a warm draft-only note ({recip['reason']}).",
+            "text": f"{name_clean} is eligible for a warm draft-only note ({reason_clean}).",
             "src": "wavelength",
         })
 

@@ -174,7 +174,7 @@ def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None =
                 if is_live_atlas:
                     payload = atlas.export_atlas(
                         conn,
-                        _limit(qs, 0, cap=20000, allow_zero=True),
+                        _limit(qs, 0, cap=50000, allow_zero=True),
                         include_all_creators=qs.get("include_all_creators", ["1"])[0] != "0",
                     )
                     return self._send(200, payload, {"Cache-Control": "no-store"})
@@ -198,7 +198,7 @@ def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None =
             if path == "/api/v1/atlas":
                 return 200, atlas.export_atlas(
                     conn,
-                    _limit(qs, 500, cap=20000, allow_zero=True),
+                    _limit(qs, 500, cap=50000, allow_zero=True),
                     include_all_creators=qs.get("include_all_creators", ["0"])[0] == "1",
                 )
             m = re.fullmatch(r"/api/v1/policy/([^/]+)", path)

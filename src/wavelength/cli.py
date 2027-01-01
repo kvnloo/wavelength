@@ -55,6 +55,7 @@ def _build() -> argparse.ArgumentParser:
     s.add_argument("src")
     s.add_argument("dst")
     s.add_argument("--max-hops", type=int, default=4)
+    s.add_argument("--warm-only", action="store_true", help="exclude one-way follow/interest edges")
     s = sub.add_parser("owed", help="replies you owe")
     s.add_argument("--limit", type=int, default=50)
     s = sub.add_parser("radar", help="early repo radar")
@@ -196,7 +197,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             _out(graph.search(conn, args.query, None, args.limit))
         elif cmd == "path":
             a, b = graph.resolve(conn, args.src), graph.resolve(conn, args.dst)
-            _out(graph.find_warm_paths(conn, a, b, args.max_hops) if a and b else [])
+            _out(graph.find_warm_paths(conn, a, b, args.max_hops, warm_only=args.warm_only) if a and b else [])
         elif cmd == "owed":
             _out(graph.owed_items(conn, args.limit))
         elif cmd == "radar":

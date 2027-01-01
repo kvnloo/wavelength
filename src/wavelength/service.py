@@ -8,7 +8,7 @@ from typing import Any
 from . import config, graph
 from .adapters import beeper
 
-PLATFORMS = {"github", "x", "linkedin", "bluesky", "mastodon", "email"}
+PLATFORMS = {"github", "x", "linkedin", "facebook", "bluesky", "mastodon", "email"}
 
 
 def _lookup_card(conn: sqlite3.Connection, handle: str, platform: str, source_platform: str = "") -> dict[str, Any]:
@@ -40,10 +40,17 @@ def draft_dm(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any
         raise ValueError(f"unsupported platform {platform!r}")
     card = _lookup_card(conn, handle, platform, source_platform)
     recipient, name = handle, handle
+    has_platform_handle = True
     if card["found"]:
         name = card["entity"]["name"]
         reachable = {i["platform"]: i["handle"] for i in card["identities"]}
-        recipient = reachable.get(platform, handle)
+        if platform in reachable:
+            recipient = reachable[platform]
+        elif handle.startswith("#"):
+            recipient = name
+            has_platform_handle = False
+        else:
+            recipient = handle
     pr = payload.get("pr_number")
     draft = beeper.build_draft(
         name,
@@ -58,11 +65,23 @@ def draft_dm(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any
         warning = "unknown contact: no verified identity yet; ship value publicly first"
     elif not card["reciprocity"]["can_dm"]:
         warning = card["reciprocity"]["reason"]
+    else:
+        recip = card["reciprocity"]
+        ch_info = recip.get("channels", {}).get(platform)
+        rec_chs = recip.get("recommended_channels", [])
+        alt = f"; use {', '.join(rec_chs)} instead" if rec_chs else ""
+        if platform in recip.get("one_sided_channels", []) or (ch_info and ch_info.get("one_sided")):
+            sent = ch_info.get("sent", 0) if ch_info else 0
+            recv = ch_info.get("recv", 0) if ch_info else 0
+            warning = f"do not stack DMs on {platform}: one-sided outbound history ({sent} sent / {recv} recv){alt}"
+        elif ch_info and ch_info.get("stale") and platform not in rec_chs:
+            last_d = ch_info["last_at"][:10] if ch_info.get("last_at") else "unknown date"
+            warning = f"stale history on {platform} (last {last_d}){alt}"
     return {
         "platform": platform,
         "recipient": recipient,
         "draft": draft,
-        "deep_link": beeper.deep_link(platform, recipient, draft),
-        "beeper_uri": beeper.beeper_uri(platform, recipient, draft),
+        "deep_link": beeper.deep_link(platform, recipient, draft) if has_platform_handle else "",
+        "beeper_uri": beeper.beeper_uri(platform, recipient, draft) if has_platform_handle else "",
         "reciprocity_warning": warning,
     }
