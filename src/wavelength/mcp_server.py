@@ -32,8 +32,9 @@ TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
         _schema({"query": _S, "kind": _S, "limit": _I}, ["query"]),
     ),
     "wavelength_path": (
-        "Warm introduction paths between two people (platform:handle or handle; src defaults to owner).",
-        _schema({"src": _S, "dst": _S, "max_hops": _I}, ["dst"]),
+        "Warm introduction paths between two people (platform:handle or handle; src defaults to owner). "
+        "Set warm_only=true to exclude one-way follows/interest edges.",
+        _schema({"src": _S, "dst": _S, "max_hops": _I, "warm_only": _B}, ["dst"]),
     ),
     "wavelength_owed": ("Replies you owe people.", _schema({"limit": _I})),
     "wavelength_radar": ("Newly created repos worth a look in watched orgs.", _schema({"limit": _I})),
@@ -132,7 +133,9 @@ def _path(conn, a: dict[str, Any]):
     dst = graph.resolve(conn, a["dst"])
     if src is None or dst is None:
         return {"found": False, "paths": []}
-    paths = graph.find_warm_paths(conn, src, dst, int(a.get("max_hops", 4)))
+    paths = graph.find_warm_paths(
+        conn, src, dst, int(a.get("max_hops", 4)), warm_only=bool(a.get("warm_only", False))
+    )
     return {"found": bool(paths), "paths": paths}
 
 

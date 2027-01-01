@@ -20,7 +20,26 @@ STATES = ("UNTOUCHED", "VALUE_SHIPPED", "PUBLIC_RECIP", "WARM_BRIDGE",
           "AWAITING_RECIP", "COOLDOWN_30D", "DO_NOT_CONTACT")
 COOLDOWN_DAYS = 30
 AWAITING_TIMEOUT_DAYS = 14
+STALE_RECIP_DAYS = 365
 SUMMARY_MAX = 280
+
+ONE_WAY_INTEREST_EDGES = frozenset({
+    "follows", "x_following", "x_replied", "wide_builder", "wide_reviewer", "mentions_repo",
+})
+WARM_REL_EDGES = frozenset({
+    "linkedin_dm_warm", "facebook_dm_warm", "x_dm_warm", "facebook_friend", "x_mutual",
+    "contributed_merged", "merged_by", "reviewed_by", "inbound_merged_by", "inbound_merge",
+    "inbound_reply", "replied_to", "owner_stated_collaborator", "shared_threads",
+    "credited_contribution", "coauthored", "reviewed", "collaborated",
+})
+_WARMTH_TIER_ORDER = {"warm": 0, "connected": 1, "one_way_interest": 2}
+_RESOLVE_PLATFORMS = frozenset({
+    "github", "x", "linkedin", "facebook", "youtube", "bluesky", "mastodon", "feed",
+    "web", "email", "huggingface", "discord", "codeberg", "website", "channel", "repo",
+})
+_SYNC_DM_RE = re.compile(
+    r"^sync:(?:[a-z_]+\s+)?sent=(\d+)\s+recv=(\d+)(?:\s+last=([0-9TZ:-]+))?(?:\s+flags=([a-z0-9_,]+))?"
+)
 
 
 class IdentityConflict(ValueError):
@@ -31,13 +50,120 @@ def norm_handle(handle: str) -> str:
     return handle.strip().lstrip("@").lower()
 
 
+def norm_iso_ts(raw: str | None) -> str:
+    """Normalize and calendar-validate ISO date/timestamp variants to ``YYYY-MM-DDTHH:MM:SSZ``."""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    candidate = ""
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        candidate = f"{s}T00:00:00Z"
+    else:
+        m = re.match(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})", s)
+        if m:
+            candidate = f"{m.group(1)}T{m.group(2)}Z"
+    if not candidate:
+        return ""
+    try:
+        datetime.strptime(candidate, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return ""
+    return candidate
+
+
 def _iso_plus(days: int) -> str:
     return (datetime.now(timezone.utc) + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _days_since(iso: str) -> float:
-    then = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    return (datetime.now(timezone.utc) - then).total_seconds() / 86400
+def _parse_utc(iso: str | None) -> datetime | None:
+    norm = norm_iso_ts(iso)
+    if not norm:
+        return None
+    try:
+        return datetime.strptime(norm, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _days_since(iso: str, now_iso: str | None = None) -> float:
+    then = _parse_utc(iso)
+    if then is None:
+        return 0.0
+    ref = _parse_utc(now_iso) if now_iso else None
+    if ref is None:
+        ref = datetime.now(timezone.utc)
+    return (ref - then).total_seconds() / 86400
+
+
+def classify_dm_history(
+    sent: int,
+    recv: int,
+    last_at: str | None = "",
+    *,
+    now_iso: str | None = None,
+    stale_days: int = STALE_RECIP_DAYS,
+) -> dict[str, Any]:
+    """Classify metadata-only DM counts + timestamp into honest reciprocity semantics."""
+    s = max(0, int(sent or 0))
+    r = max(0, int(recv or 0))
+    norm_last = norm_iso_ts(last_at)
+    age_days: float | None = None
+    if norm_last and _parse_utc(norm_last) is not None:
+        raw_age = _days_since(norm_last, now_iso=now_iso)
+        # Reject implausible future dates (>1d ahead) as undated/unverified
+        if raw_age >= -1.0:
+            age_days = raw_age
+
+    if s == 0 and r == 0:
+        return {
+            "status": "none", "state": "UNTOUCHED", "can_dm": False,
+            "stale": False, "one_sided": False, "lopsided": False,
+            "sent": 0, "recv": 0, "last_at": norm_last,
+        }
+    if s > 0 and r == 0:
+        if age_days is not None and age_days <= AWAITING_TIMEOUT_DAYS:
+            return {
+                "status": "awaiting", "state": "AWAITING_RECIP", "can_dm": False,
+                "stale": False, "one_sided": True, "lopsided": False,
+                "sent": s, "recv": 0, "last_at": norm_last,
+            }
+        return {
+            "status": "one_sided_out", "state": "VALUE_SHIPPED", "can_dm": False,
+            "stale": bool(age_days is None or age_days > stale_days),
+            "one_sided": True, "lopsided": False,
+            "sent": s, "recv": 0, "last_at": norm_last,
+        }
+    if s == 0 and r > 0:
+        if age_days is not None and age_days <= stale_days:
+            return {
+                "status": "inbound_recent", "state": "PUBLIC_RECIP", "can_dm": True,
+                "stale": False, "one_sided": False, "lopsided": False,
+                "sent": 0, "recv": r, "last_at": norm_last,
+            }
+        return {
+            "status": "inbound_stale", "state": "VALUE_SHIPPED", "can_dm": False,
+            "stale": True, "one_sided": False, "lopsided": False,
+            "sent": 0, "recv": r, "last_at": norm_last,
+        }
+
+    lopsided = s >= 5 and s >= 4 * r
+    if age_days is None or age_days > stale_days:
+        return {
+            "status": "stale", "state": "VALUE_SHIPPED", "can_dm": False,
+            "stale": True, "one_sided": lopsided, "lopsided": lopsided,
+            "sent": s, "recv": r, "last_at": norm_last,
+        }
+    if lopsided:
+        return {
+            "status": "lopsided_out", "state": "VALUE_SHIPPED", "can_dm": False,
+            "stale": False, "one_sided": True, "lopsided": True,
+            "sent": s, "recv": r, "last_at": norm_last,
+        }
+    return {
+        "status": "warm", "state": "WARM_BRIDGE", "can_dm": True,
+        "stale": False, "one_sided": False, "lopsided": False,
+        "sent": s, "recv": r, "last_at": norm_last,
+    }
 
 
 # --- entities -------------------------------------------------------------------------------
@@ -74,17 +200,40 @@ def _refresh_aliases(conn: sqlite3.Connection, entity_id: int) -> None:
         " WHERE entity_id=?), '') WHERE id=?", (entity_id, entity_id))
 
 
-def merge_entities(conn: sqlite3.Connection, keep: int, drop: int) -> None:
+def merge_entities(conn: sqlite3.Connection, keep: int, drop: int, *, commit: bool = True) -> None:
     """Fold ``drop`` into ``keep``. Restrictive reciprocity states win."""
     if keep == drop:
         return
-    with conn:
-        conn.execute("UPDATE identities SET entity_id=? WHERE entity_id=?", (keep, drop))
+
+    def _run() -> None:
+        drop_ent = conn.execute("SELECT bio, url FROM entities WHERE id=?", (drop,)).fetchone()
+        if drop_ent is not None:
+            conn.execute(
+                "UPDATE entities SET bio=COALESCE(NULLIF(bio, ''), ?), "
+                "url=COALESCE(NULLIF(url, ''), ?) WHERE id=?",
+                (drop_ent["bio"] or "", drop_ent["url"] or "", keep),
+            )
+        conn.execute("UPDATE OR IGNORE identities SET entity_id=? WHERE entity_id=?", (keep, drop))
+        conn.execute("DELETE FROM identities WHERE entity_id=?", (drop,))
         conn.execute("UPDATE OR IGNORE graph_edges SET src_id=? WHERE src_id=?", (keep, drop))
         conn.execute("UPDATE OR IGNORE graph_edges SET dst_id=? WHERE dst_id=?", (keep, drop))
         conn.execute("DELETE FROM graph_edges WHERE src_id=? OR dst_id=? OR src_id=dst_id", (drop, drop))
         conn.execute("UPDATE touches SET entity_id=? WHERE entity_id=?", (keep, drop))
+        conn.execute(
+            "DELETE FROM touches WHERE entity_id=? AND id NOT IN ("
+            "SELECT MIN(id) FROM touches WHERE entity_id=? "
+            "GROUP BY channel, direction, kind, summary, url, occurred_at)",
+            (keep, keep),
+        )
         conn.execute("UPDATE owed_queue SET entity_id=? WHERE entity_id=?", (keep, drop))
+        # Preserve the strictest future cooldown deadline across both entities so merging
+        # AWAITING_RECIP + COOLDOWN_30D can never drop an active cooldown.
+        max_cd_row = conn.execute(
+            "SELECT MAX(cooldown_until) FROM targets "
+            "WHERE entity_id IN (?, ?) AND cooldown_until IS NOT NULL AND trim(cooldown_until) != ''",
+            (keep, drop),
+        ).fetchone()
+        max_cd = max_cd_row[0] if max_cd_row and max_cd_row[0] else None
         # A pending reply still has a full cooldown ahead of it. Move the winning
         # row intact using a content-defined total order (never mutable entity_id)
         # so multi-way merges are associative and preserve stop reasons over blanks.
@@ -102,6 +251,8 @@ def merge_entities(conn: sqlite3.Connection, keep: int, drop: int) -> None:
             conn.execute("UPDATE targets SET entity_id=? WHERE entity_id=?", (keep, drop))
         elif target:
             conn.execute("DELETE FROM targets WHERE entity_id=?", (drop,))
+        if target and max_cd:
+            conn.execute("UPDATE targets SET cooldown_until=? WHERE entity_id=?", (max_cd, keep))
         # Associative content-defined merge of scoped project_pauses (order-independent).
         pause_rows = conn.execute(
             "SELECT project_tag, reason, paused_at FROM project_pauses WHERE entity_id IN (?, ?) "
@@ -123,6 +274,21 @@ def merge_entities(conn: sqlite3.Connection, keep: int, drop: int) -> None:
         conn.execute("UPDATE sync_map SET entity_id=? WHERE entity_id=?", (keep, drop))
         conn.execute("DELETE FROM entities WHERE id=?", (drop,))
         _refresh_aliases(conn, keep)
+
+    if conn.in_transaction:
+        conn.execute("SAVEPOINT merge_entities")
+        try:
+            _run()
+        except Exception:
+            conn.execute("ROLLBACK TO SAVEPOINT merge_entities")
+            conn.execute("RELEASE SAVEPOINT merge_entities")
+            raise
+        conn.execute("RELEASE SAVEPOINT merge_entities")
+    elif not commit:
+        _run()
+    else:
+        with conn:
+            _run()
 
 
 # --- identities -----------------------------------------------------------------------------
@@ -186,16 +352,17 @@ def resolve(conn: sqlite3.Connection, ref: str, platform: str = "github") -> int
     ref = ref.strip()
     if ref.startswith("#") and ref[1:].isdigit():
         return int(ref[1:]) if get_entity(conn, int(ref[1:])) else None
-    if ":" in ref and ref.split(":", 1)[0].lower() in {
-            "github", "x", "linkedin", "youtube", "bluesky", "mastodon", "feed", "web", "email",
-            "huggingface", "discord", "codeberg", "website", "channel", "repo"}:
+    if ":" in ref and ref.split(":", 1)[0].lower() in _RESOLVE_PLATFORMS:
         p, h = ref.split(":", 1)
         return find_entity(conn, p, h)
     found = find_entity(conn, platform, ref)
     if found is not None:
         return found
-    row = conn.execute("SELECT entity_id FROM identities WHERE handle=? ORDER BY confidence DESC LIMIT 1",
-                       (norm_handle(ref),)).fetchone()
+    row = conn.execute(
+        "SELECT entity_id FROM identities WHERE handle=? AND platform != 'facebook' "
+        "ORDER BY confidence DESC LIMIT 1",
+        (norm_handle(ref),),
+    ).fetchone()
     return int(row[0]) if row else None
 
 
@@ -207,7 +374,13 @@ def identities_of(conn: sqlite3.Connection, entity_id: int) -> list[dict[str, An
 
 def owner_entity(conn: sqlite3.Connection) -> int | None:
     owner = config.owner()
-    return resolve(conn, owner) if owner else None
+    if owner:
+        return resolve(conn, owner)
+    row = conn.execute("SELECT value FROM schema_meta WHERE key='owner_entity_id'").fetchone()
+    if row and str(row[0]).isdigit():
+        eid = int(row[0])
+        return eid if get_entity(conn, eid) is not None else None
+    return None
 
 
 # --- edges ----------------------------------------------------------------------------------
@@ -252,8 +425,18 @@ def search(conn: sqlite3.Connection, query: str, kind: str | None = None, limit:
 # --- warm paths -----------------------------------------------------------------------------
 
 def find_warm_paths(conn: sqlite3.Connection, src_id: int, dst_id: int, max_hops: int = 4,
-                    limit: int = 3) -> list[dict[str, Any]]:
-    """Shortest paths between two entities, with the evidence URL of every hop."""
+                    limit: int = 3, *, warm_only: bool = False) -> list[dict[str, Any]]:
+    """Shortest paths between two entities, with the evidence URL and warmth tier of every hop."""
+    def _edge_rank(kind: str, ev: str) -> int:
+        kl = str(kind or "").lower()
+        if kl in ONE_WAY_INTEREST_EDGES:
+            return 2
+        if kl == "same_person" and not re.match(r"^https?://[^/\s]+", str(ev or "").strip(), re.I):
+            return 2
+        if kl in WARM_REL_EDGES:
+            return 0
+        return 1
+
     if src_id == dst_id:
         return []
     dist = {src_id: 0}
@@ -265,6 +448,13 @@ def find_warm_paths(conn: sqlite3.Connection, src_id: int, dst_id: int, max_hops
             rows = conn.execute("SELECT src_id, dst_id, kind, evidence_url FROM graph_edges"
                                 " WHERE src_id=? OR dst_id=?", (node, node)).fetchall()
             for r in rows:
+                kind_l = str(r["kind"] or "").lower()
+                ev_s = str(r["evidence_url"] or "").strip()
+                if warm_only and (
+                    kind_l in ONE_WAY_INTEREST_EDGES
+                    or (kind_l == "same_person" and not re.match(r"^https?://[^/\s]+", ev_s, re.I))
+                ):
+                    continue
                 forward = r["src_id"] == node
                 other = r["dst_id"] if forward else r["src_id"]
                 if other in dist and dist[other] < depth:
@@ -280,15 +470,21 @@ def find_warm_paths(conn: sqlite3.Connection, src_id: int, dst_id: int, max_hops
     if dst_id not in dist:
         return []
 
-    def walk(node: int):
+    for p_list in parents.values():
+        p_list.sort(key=lambda item: _edge_rank(item[1], item[2]))
+
+    def walk(node: int, *, only_warm_edges: bool = False):
         if node == src_id:
             yield []
             return
         for parent, kind, ev, forward in parents[node]:
-            for head in walk(parent):
+            if only_warm_edges and _edge_rank(kind, ev) != 0:
+                continue
+            for head in walk(parent, only_warm_edges=only_warm_edges):
                 yield [*head, (parent, node, kind, ev, forward)]
 
     paths = []
+    seen_steps: set[tuple[tuple[int, int, str, bool], ...]] = set()
     names: dict[int, str] = {}
 
     def name(eid: int) -> str:
@@ -297,22 +493,164 @@ def find_warm_paths(conn: sqlite3.Connection, src_id: int, dst_id: int, max_hops
             names[eid] = ent["name"] if ent else str(eid)
         return names[eid]
 
-    for steps in islice(walk(dst_id), limit):
+    def _append_path(steps: list[tuple[int, int, str, str, bool]]) -> None:
+        sig = tuple((s[0], s[1], str(s[2]), s[4]) for s in steps)
+        if sig in seen_steps:
+            return
+        seen_steps.add(sig)
         chain = [steps[0][0]] + [s[1] for s in steps]
         summary = name(chain[0])
         for _, b, kind, _ev, forward in steps:
             arrow = f"-[{kind}]->" if forward else f"<-[{kind}]-"
             summary += f" {arrow} {name(b)}"
+        edge_kinds = [str(s[2]) for s in steps]
+        has_one_way = any(_edge_rank(s[2], s[3]) == 2 for s in steps)
+        if has_one_way:
+            tier = "one_way_interest"
+        elif all(_edge_rank(s[2], s[3]) == 0 for s in steps):
+            tier = "warm"
+        else:
+            tier = "connected"
         paths.append({
             "hops": len(steps),
             "via": [name(e) for e in chain[1:-1]],
             "summary": summary,
             "evidence_urls": list(dict.fromkeys(s[3] for s in steps)),
+            "edge_kinds": edge_kinds,
+            "warmth_tier": tier,
+            "has_one_way_interest": has_one_way,
         })
-    return paths
+
+    # Collect all-warm shortest paths first so thousands of connected paths cannot crowd them out.
+    for steps in islice(walk(dst_id, only_warm_edges=True), limit):
+        _append_path(steps)
+
+    scan_limit = max(limit * 20, 200)
+    if len(paths) < limit:
+        for steps in islice(walk(dst_id, only_warm_edges=False), scan_limit):
+            _append_path(steps)
+    paths.sort(key=lambda p: (_WARMTH_TIER_ORDER.get(p["warmth_tier"], 9), p["hops"]))
+    return paths[:limit]
 
 
 # --- reciprocity ----------------------------------------------------------------------------
+
+def summarize_touches(
+    conn: sqlite3.Connection,
+    entity_id: int,
+    *,
+    now_iso: str | None = None,
+    stale_days: int = STALE_RECIP_DAYS,
+) -> dict[str, Any]:
+    """Summarize metadata-only interaction touches per channel (never message bodies)."""
+    rows = conn.execute(
+        "SELECT channel, direction, kind, summary, occurred_at FROM touches "
+        "WHERE entity_id=? ORDER BY occurred_at DESC, id DESC",
+        (entity_id,),
+    ).fetchall()
+    if not rows:
+        return {
+            "touch_count": 0,
+            "last_touch_at": None,
+            "channels": {},
+            "warm_channels": [],
+            "stale_channels": [],
+            "one_sided_channels": [],
+        }
+
+    dm_agg: dict[str, dict[str, Any]] = {}
+    other_agg: dict[str, dict[str, Any]] = {}
+    deferred_replies: list[tuple[str, str, str]] = []
+    last_touch: str | None = None
+
+    for r in rows:
+        ch = str(r["channel"] or "unknown").strip().lower()
+        kind = str(r["kind"] or "").strip().lower()
+        direction = str(r["direction"] or "").strip().lower()
+        occ = norm_iso_ts(r["occurred_at"])
+        if occ and (last_touch is None or occ > last_touch):
+            last_touch = occ
+        summ = str(r["summary"] or "").strip()
+        m = _SYNC_DM_RE.match(summ)
+        if m:
+            s_cnt, r_cnt = int(m.group(1)), int(m.group(2))
+            last_s = norm_iso_ts(m.group(3))
+            flags = [f for f in (m.group(4) or "").split(",") if f]
+            cur = dm_agg.setdefault(ch, {"sent": 0, "recv": 0, "last_at": "", "flags": set(), "synced": True})
+            cur["sent"] = max(cur["sent"], s_cnt)
+            cur["recv"] = max(cur["recv"], r_cnt)
+            if last_s and last_s > cur["last_at"]:
+                cur["last_at"] = last_s
+            cur["flags"].update(flags)
+        elif kind in ("dm", "email"):
+            cur = dm_agg.setdefault(ch, {"sent": 0, "recv": 0, "last_at": "", "flags": set(), "synced": False})
+            if direction == "out":
+                cur["sent"] += 1
+            elif direction == "in":
+                cur["recv"] += 1
+            if occ and occ > cur["last_at"]:
+                cur["last_at"] = occ
+        elif kind == "reply" and direction == "in":
+            deferred_replies.append((ch, direction, occ))
+        else:
+            cur = other_agg.setdefault(ch, {"out": 0, "in": 0, "last_at": ""})
+            if direction == "out":
+                cur["out"] += 1
+            elif direction == "in":
+                cur["in"] += 1
+            if occ and occ > cur["last_at"]:
+                cur["last_at"] = occ
+
+    for ch, _direction, occ in deferred_replies:
+        if ch in dm_agg:
+            cur = dm_agg[ch]
+            cur["recv"] += 1
+            if occ and occ > cur["last_at"]:
+                cur["last_at"] = occ
+        else:
+            cur = other_agg.setdefault(ch, {"out": 0, "in": 0, "last_at": ""})
+            cur["in"] += 1
+            if occ and occ > cur["last_at"]:
+                cur["last_at"] = occ
+
+    channels: dict[str, dict[str, Any]] = {}
+    warm_channels: list[str] = []
+    stale_channels: list[str] = []
+    one_sided_channels: list[str] = []
+
+    for ch in sorted(dm_agg):
+        d = dm_agg[ch]
+        cls = classify_dm_history(d["sent"], d["recv"], d["last_at"], now_iso=now_iso, stale_days=stale_days)
+        if d["flags"]:
+            cls["flags"] = sorted(d["flags"])
+        channels[ch] = cls
+        if cls["can_dm"]:
+            warm_channels.append(ch)
+        elif cls["one_sided"]:
+            one_sided_channels.append(ch)
+        elif cls["stale"]:
+            stale_channels.append(ch)
+
+    for ch in sorted(other_agg):
+        if ch in channels:
+            continue
+        o = other_agg[ch]
+        channels[ch] = {
+            "status": "public_in" if o["in"] > 0 else "public_out",
+            "sent": o["out"],
+            "recv": o["in"],
+            "last_at": o["last_at"],
+        }
+
+    return {
+        "touch_count": len(rows),
+        "last_touch_at": last_touch,
+        "channels": channels,
+        "warm_channels": warm_channels,
+        "stale_channels": stale_channels,
+        "one_sided_channels": one_sided_channels,
+    }
+
 
 def _target(conn: sqlite3.Connection, entity_id: int) -> sqlite3.Row:
     conn.execute("INSERT OR IGNORE INTO targets(entity_id, state, state_changed_at) VALUES (?, 'UNTOUCHED', ?)",
@@ -332,15 +670,65 @@ def set_state(conn: sqlite3.Connection, entity_id: int, state: str, note: str = 
 
 
 def check_reciprocity(conn: sqlite3.Connection, entity_id: int) -> dict[str, Any]:
-    """Can you DM this person yet? Enforces cooldowns, opt-outs and value-first."""
+    """Can you DM this person yet? Enforces cooldowns, opt-outs, recency, and value-first."""
     t = conn.execute("SELECT * FROM targets WHERE entity_id=?", (entity_id,)).fetchone()
+    tsum = summarize_touches(conn, entity_id)
+
+    def _finish(state: str, can_dm: bool, reason: str, cooldown: str | None = None,
+                *, stale: bool = False) -> dict[str, Any]:
+        out = _recip(state, can_dm, reason, cooldown)
+        out["last_touch_at"] = tsum["last_touch_at"]
+        out["stale"] = stale
+        out["one_sided_channels"] = tsum["one_sided_channels"]
+        out["recommended_channels"] = tsum["warm_channels"]
+        out["channels"] = tsum["channels"]
+        return out
+
     if t is None:
-        return _recip("UNTOUCHED", False, "value-first: ship a PR, review or public reply before a DM")
+        if tsum["warm_channels"]:
+            ch = tsum["warm_channels"][0]
+            info = tsum["channels"][ch]
+            last_d = info["last_at"][:10] if info.get("last_at") else "recent"
+            return _finish(
+                "WARM_BRIDGE",
+                True,
+                f"recent two-way engagement on {ch} ({info['sent']} out / {info['recv']} in, last {last_d}); "
+                "a short, specific DM is fine",
+            )
+        if tsum["one_sided_channels"]:
+            ch = tsum["one_sided_channels"][0]
+            info = tsum["channels"][ch]
+            return _finish(
+                "UNTOUCHED",
+                False,
+                f"one-sided outbound history on {ch} ({info['sent']} sent / {info['recv']} recv); "
+                "do not stack DMs — wait for a reply or share value publicly",
+                stale=bool(info.get("stale")),
+            )
+        if tsum["stale_channels"]:
+            ch = tsum["stale_channels"][0]
+            info = tsum["channels"][ch]
+            last_d = info["last_at"][:10] if info.get("last_at") else "unknown date"
+            return _finish(
+                "UNTOUCHED",
+                False,
+                f"stale history on {ch} (last reciprocal touch {last_d}, >{STALE_RECIP_DAYS}d ago); "
+                "reconnect naturally or share value first",
+                stale=True,
+            )
+        return _finish("UNTOUCHED", False, "value-first: ship a PR, review or public reply before a DM")
+
     state = t["state"]
     if state == "AWAITING_RECIP" and _days_since(t["state_changed_at"]) > AWAITING_TIMEOUT_DAYS:
         try:
+            prev_cd = norm_iso_ts(t["cooldown_until"])
             set_state(conn, entity_id, "COOLDOWN_30D", "no reply; auto cooldown")
             t = conn.execute("SELECT * FROM targets WHERE entity_id=?", (entity_id,)).fetchone()
+            new_cd = norm_iso_ts(t["cooldown_until"])
+            if prev_cd and (not new_cd or prev_cd > new_cd):
+                with conn:
+                    conn.execute("UPDATE targets SET cooldown_until=? WHERE entity_id=?", (prev_cd, entity_id))
+                t = conn.execute("SELECT * FROM targets WHERE entity_id=?", (entity_id,)).fetchone()
             state = t["state"]
         except sqlite3.OperationalError:
             pass
@@ -349,19 +737,116 @@ def check_reciprocity(conn: sqlite3.Connection, entity_id: int) -> dict[str, Any
             set_state(conn, entity_id, "UNTOUCHED", "cooldown elapsed")
         except sqlite3.OperationalError:
             pass
-        return _recip("UNTOUCHED", False, "cooldown elapsed; ship value first before reaching out again")
-    cooldown = t["cooldown_until"]
+        return _finish("UNTOUCHED", False, "cooldown elapsed; ship value first before reaching out again")
+    cooldown = norm_iso_ts(t["cooldown_until"]) or (t["cooldown_until"] or None)
     if state == "DO_NOT_CONTACT":
-        return _recip(state, False, "marked do-not-contact; do not reach out")
+        return _finish(state, False, "marked do-not-contact; do not reach out")
+    if cooldown and utcnow() < cooldown:
+        return _finish("COOLDOWN_30D", False, f"in cooldown until {cooldown}", cooldown)
     if state == "COOLDOWN_30D":
-        return _recip(state, False, f"in cooldown until {cooldown}", cooldown)
+        return _finish(state, False, f"in cooldown until {cooldown}", cooldown)
     if state == "AWAITING_RECIP":
-        return _recip(state, False, f"already reached out on {t['state_changed_at']}; wait for a reply")
+        return _finish(state, False, f"already reached out on {t['state_changed_at']}; wait for a reply")
     if state == "UNTOUCHED":
-        return _recip(state, False, "value-first: ship a PR, review or public reply before a DM")
+        if tsum["one_sided_channels"]:
+            ch = tsum["one_sided_channels"][0]
+            info = tsum["channels"][ch]
+            return _finish(
+                state,
+                False,
+                f"one-sided outbound history on {ch} ({info['sent']} sent / {info['recv']} recv); "
+                "do not stack DMs — wait for a reply or share value publicly",
+                stale=bool(info.get("stale")),
+            )
+        if tsum["stale_channels"]:
+            ch = tsum["stale_channels"][0]
+            info = tsum["channels"][ch]
+            last_d = info["last_at"][:10] if info.get("last_at") else "unknown date"
+            return _finish(
+                state,
+                False,
+                f"stale history on {ch} (last reciprocal touch {last_d}, >{STALE_RECIP_DAYS}d ago); "
+                "reconnect naturally or share value first",
+                stale=True,
+            )
+        return _finish(state, False, "value-first: ship a PR, review or public reply before a DM")
     if state == "VALUE_SHIPPED":
-        return _recip(state, False, "value shipped; wait for a public response before a DM")
-    return _recip(state, True, "they have engaged back; a short, specific DM is fine")
+        if tsum["one_sided_channels"]:
+            ch = tsum["one_sided_channels"][0]
+            info = tsum["channels"][ch]
+            return _finish(
+                state,
+                False,
+                f"one-sided outbound history on {ch} ({info['sent']} sent / {info['recv']} recv); "
+                "do not stack DMs — wait for a reply or share value publicly",
+                stale=bool(info.get("stale")),
+            )
+        if tsum["stale_channels"]:
+            ch = tsum["stale_channels"][0]
+            info = tsum["channels"][ch]
+            last_d = info["last_at"][:10] if info.get("last_at") else "unknown date"
+            return _finish(
+                state,
+                False,
+                f"stale history on {ch} (last reciprocal touch {last_d}, >{STALE_RECIP_DAYS}d ago); "
+                "reconnect naturally or share value first",
+                stale=True,
+            )
+        return _finish(state, False, "value shipped; wait for a public response before a DM")
+
+    # WARM_BRIDGE or PUBLIC_RECIP
+    if tsum["one_sided_channels"] and not tsum["warm_channels"]:
+        ch = tsum["one_sided_channels"][0]
+        info = tsum["channels"][ch]
+        return _finish(
+            state,
+            False,
+            f"one-sided outbound history on {ch} ({info['sent']} sent / {info['recv']} recv); "
+            "do not stack DMs — wait for a reply or share value publicly",
+            stale=bool(info.get("stale")),
+        )
+    has_recent_public_in = any(
+        info.get("status") == "public_in"
+        and info.get("last_at")
+        and _days_since(info["last_at"]) <= STALE_RECIP_DAYS
+        for info in tsum["channels"].values()
+    )
+    if tsum["touch_count"] > 0 and not tsum["warm_channels"] and not has_recent_public_in and tsum["stale_channels"]:
+        ch = tsum["stale_channels"][0]
+        info = tsum["channels"][ch]
+        last_d = info["last_at"][:10] if info.get("last_at") else "unknown date"
+        return _finish(
+            state,
+            False,
+            f"stale relationship on {ch} (last reciprocal touch {last_d}, >{STALE_RECIP_DAYS}d ago); "
+            "reconnect naturally or share value first",
+            stale=True,
+        )
+    if not tsum["warm_channels"] and not has_recent_public_in and (
+        _parse_utc(t["state_changed_at"]) is None or _days_since(t["state_changed_at"]) > STALE_RECIP_DAYS
+    ):
+        return _finish(
+            state,
+            False,
+            "stale or undated warm state; reconnect naturally or share value first",
+            stale=True,
+        )
+    if tsum["warm_channels"]:
+        ch = tsum["warm_channels"][0]
+        info = tsum["channels"][ch]
+        last_d = info["last_at"][:10] if info.get("last_at") else "recent"
+        warn = (
+            f" (avoid one-sided channel: {', '.join(tsum['one_sided_channels'])})"
+            if tsum["one_sided_channels"]
+            else ""
+        )
+        return _finish(
+            state,
+            True,
+            f"recent two-way engagement on {ch} ({info['sent']} out / {info['recv']} in, last {last_d}); "
+            f"a short, specific DM is fine{warn}",
+        )
+    return _finish(state, True, "they have engaged back; a short, specific DM is fine")
 
 
 def _recip(state: str, can_dm: bool, reason: str, cooldown: str | None = None) -> dict[str, Any]:
@@ -429,8 +914,10 @@ def owed_items(conn: sqlite3.Connection, limit: int = 50, status: str = "open") 
 def who(conn: sqlite3.Connection, handle: str, platform: str = "github") -> dict[str, Any]:
     eid = find_entity(conn, platform, handle)
     if eid is None:
+        eid = resolve(conn, handle, platform=platform)
+    if eid is None:
         return {"found": False, "entity": None, "identities": [], "reciprocity": None,
-                "warm_paths": [], "active_repos": [], "owed_threads": []}
+                "warm_paths": [], "active_repos": [], "owed_threads": [], "touches_summary": None}
     idents = [{k: i[k] for k in ("platform", "handle", "url", "proof", "confidence")}
               for i in identities_of(conn, eid)]
     me = owner_entity(conn)
@@ -448,6 +935,7 @@ def who(conn: sqlite3.Connection, handle: str, platform: str = "github") -> dict
     return {"found": True, "entity": get_entity(conn, eid), "identities": idents,
             "reciprocity": check_reciprocity(conn, eid),
             "project_pauses": list_project_pauses(conn, entity_id=eid),
+            "touches_summary": summarize_touches(conn, eid),
             "warm_paths": paths, "active_repos": repos, "owed_threads": owed}
 
 
