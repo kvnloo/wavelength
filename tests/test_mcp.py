@@ -3,8 +3,12 @@ import json
 
 from wavelength import mcp_server
 
-NAMES = {"wavelength_who", "wavelength_search", "wavelength_path", "wavelength_owed", "wavelength_radar",
-         "wavelength_pulse", "wavelength_playbook", "wavelength_draft_dm_context", "wavelength_add_proof"}
+NAMES = {
+    "wavelength_who", "wavelength_search", "wavelength_path", "wavelength_owed", "wavelength_radar",
+    "wavelength_pulse", "wavelength_playbook", "wavelength_draft_dm_context", "wavelength_add_proof",
+    "wavelength_check_policy", "wavelength_record_interaction", "wavelength_add_by_handle",
+    "wavelength_pause_project",
+}
 
 
 def rpc(db, method, params=None, rid=1):

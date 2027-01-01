@@ -10,7 +10,20 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from . import __version__, atlas, commons, demo, graph, playbooks, pulse, radar, service
+from . import (
+    __version__,
+    atlas,
+    commons,
+    demo,
+    digest,
+    graph,
+    playbooks,
+    policy,
+    pulse,
+    radar,
+    service,
+    sync_z0id,
+)
 from .adapters import archives, feeds, relme
 from .adapters.github import GitHubClient
 from .adapters.github import ingest_following as gh_following
@@ -84,9 +97,46 @@ def _build() -> argparse.ArgumentParser:
     s.add_argument("--atlas-dir", default=None, help="bundled Radial Atlas directory to serve on localhost")
     sub.add_parser("mcp", help="MCP server on stdio")
     sub.add_parser("stats", help="row counts")
+    s = sub.add_parser("add-by-handle", help="idempotently add or resolve an entity by platform and handle")
+    s.add_argument("platform")
+    s.add_argument("handle")
+    s.add_argument("--name", default="")
+    s.add_argument("--kind", default="person", choices=["person", "org", "creator", "channel", "repo"])
+    s.add_argument("--bio", default="")
+    s.add_argument("--url", default="")
+    s.add_argument("--proof", default="MANUAL_HANDLE_ENTRY")
+
+    s = sub.add_parser("pause-project", help="pause or resume a single project tag for a collaborator")
+    s.add_argument("handle")
+    s.add_argument("project_tag")
+    s.add_argument("--platform", default="github")
+    s.add_argument("--reason", default="")
+    s.add_argument("--resume", action="store_true")
+
+    s = sub.add_parser("check-policy", help="check contact policy, scoped project pauses, or license rider")
+    s.add_argument("handle", nargs="?", default="")
+    s.add_argument("--platform", default="github")
+    s.add_argument("--project-tag", default="")
+    s.add_argument("--license-path", default="")
+
+    s = sub.add_parser("sync-z0id", help="read-only zero-PII sync from a private z0id Nexus SQLite database")
+    s.add_argument("--nexus-db", required=True)
+    s.add_argument("--wide-db", default=None)
+    s.add_argument("--rsi-db", default=None)
+
+    s = sub.add_parser("digest", help="event-driven quiet-hours digest with zero-delta & Rule 16 breaker")
+    s.add_argument("--quiet-start", type=int, default=23)
+    s.add_argument("--quiet-end", type=int, default=8)
+    s.add_argument("--force", action="store_true")
+    s.add_argument("--allow-p0", action="store_true")
+    s.add_argument("--no-commit", action="store_true")
+    s.add_argument("--loop-name", default="social-rsi-digest")
+    s.add_argument("--reset-breaker", action="store_true")
+
     s = sub.add_parser("export-atlas", help="export Radial Atlas JSON (metadata only, mode 0600)")
     s.add_argument("--out", default="-")
     s.add_argument("--limit", type=int, default=500)
+    s.add_argument("--include-all-creators", action="store_true")
     s = sub.add_parser("export-commons", help="write a zero-PII public bundle")
     s.add_argument("--out", default="-")
     s = sub.add_parser("import-commons", help="merge a public bundle")
@@ -173,8 +223,69 @@ def _dispatch(args: argparse.Namespace) -> int:
                                          "pr_title": args.title, "context": args.context}))
         elif cmd == "stats":
             _out(stats(conn))
+        elif cmd == "add-by-handle":
+            _out(graph.add_by_handle(
+                conn,
+                args.platform,
+                args.handle,
+                name=args.name,
+                kind=args.kind,
+                bio=args.bio,
+                url=args.url,
+                proof=args.proof,
+            ))
+        elif cmd == "pause-project":
+            eid = graph.resolve(conn, args.handle, platform=args.platform)
+            if eid is None:
+                raise ValueError(f"unknown identity {args.platform}:{args.handle}")
+            if args.resume:
+                _out({
+                    "entity_id": eid,
+                    "project_tag": graph.norm_project_tag(args.project_tag),
+                    "paused": False,
+                    "removed": graph.resume_project(conn, eid, args.project_tag),
+                })
+            else:
+                _out(graph.pause_project(conn, eid, args.project_tag, reason=args.reason))
+        elif cmd == "check-policy":
+            res_pol: dict[str, Any] = {}
+            if args.handle:
+                eid = graph.resolve(conn, args.handle, platform=args.platform)
+                if eid is None:
+                    res_pol.update({
+                        "found": False,
+                        "allowed": False,
+                        "can_dm": False,
+                        "blocked_by": "UNKNOWN_ENTITY",
+                    })
+                else:
+                    res_pol.update(graph.check_contact_policy(conn, eid, project_tag=args.project_tag))
+                    res_pol["found"] = True
+            if args.license_path:
+                res_pol["license_check"] = policy.check_license_rider("", path=args.license_path)
+            _out(res_pol)
+        elif cmd == "sync-z0id":
+            _out(sync_z0id.sync_from_z0id(
+                conn, args.nexus_db, wide_db_path=args.wide_db, rsi_db_path=args.rsi_db
+            ))
+        elif cmd == "digest":
+            if args.reset_breaker:
+                _out(digest.reset_loop_breaker(conn, args.loop_name))
+            else:
+                _out(digest.compute_digest(
+                    conn,
+                    quiet_start=args.quiet_start,
+                    quiet_end=args.quiet_end,
+                    force=args.force,
+                    allow_p0_breakthrough=args.allow_p0,
+                    loop_name=args.loop_name,
+                    commit_state=not args.no_commit,
+                ))
         elif cmd == "export-atlas":
-            text = json.dumps(atlas.export_atlas(conn, args.limit), indent=2)
+            text = json.dumps(
+                atlas.export_atlas(conn, args.limit, include_all_creators=args.include_all_creators),
+                indent=2,
+            )
             if args.out == "-":
                 print(text)
             else:

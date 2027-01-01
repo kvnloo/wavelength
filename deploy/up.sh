@@ -46,13 +46,13 @@ fi
 
 # Initialize DB if missing (or seed synthetic demo data when --demo is set)
 if [ "$DEMO" -eq 1 ]; then
-  "$VENV/bin/wavelength" "${DB_ARGS[@]}" init --demo
+  "$VENV/bin/wavelength" ${DB_ARGS[@]+"${DB_ARGS[@]}"} init --demo
 else
-  "$VENV/bin/wavelength" "${DB_ARGS[@]}" init
+  "$VENV/bin/wavelength" ${DB_ARGS[@]+"${DB_ARGS[@]}"} init
 fi
 
 # Export static snapshot alongside live API (mode 0600)
-"$VENV/bin/wavelength" "${DB_ARGS[@]}" export-atlas --out "$ROOT/atlas/data/atlas.json"
+"$VENV/bin/wavelength" ${DB_ARGS[@]+"${DB_ARGS[@]}"} export-atlas --out "$ROOT/atlas/data/atlas.json"
 
 # Bundle Radial Atlas without copying radial-atlas/src into the repo
 OUT_DIR="$ROOT/atlas/dist"
@@ -67,9 +67,9 @@ fi
 
 if [ "$NO_SERVE" -eq 1 ]; then
   echo "Ready. Start locally with:"
-  echo "  $VENV/bin/wavelength ${DB_ARGS[*]} serve --port $PORT --atlas-dir $OUT_DIR"
+  echo "  $VENV/bin/wavelength ${DB_ARGS[*]+${DB_ARGS[*]} }serve --port $PORT --atlas-dir $OUT_DIR"
   exit 0
 fi
 
 echo "Opening Wavelength + Radial Atlas on http://127.0.0.1:$PORT"
-exec "$VENV/bin/wavelength" "${DB_ARGS[@]}" serve --port "$PORT" --atlas-dir "$OUT_DIR"
+exec "$VENV/bin/wavelength" ${DB_ARGS[@]+"${DB_ARGS[@]}"} serve --port "$PORT" --atlas-dir "$OUT_DIR"

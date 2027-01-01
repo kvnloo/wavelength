@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from . import config
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 
 def utcnow() -> str:
@@ -91,7 +91,7 @@ def session(db_path: str | os.PathLike | None = None, readonly: bool = False) ->
 
 def stats(conn: sqlite3.Connection) -> dict[str, int]:
     tables = ("entities", "identities", "graph_edges", "touches", "owed_queue",
-              "repo_playbooks", "early_repo_radar", "dev_pulse", "activity")
+              "repo_playbooks", "early_repo_radar", "dev_pulse", "activity", "project_pauses")
     return {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables}
 
 

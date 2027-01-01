@@ -135,3 +135,83 @@ def test_http_atlas_api_and_static_serving_and_traversal_guard(seeded, db_path, 
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_export_atlas_scrubs_pii_from_handoffs_non_email_handles_proofs_and_repos(db_path):
+    db.init_db(db_path)
+    with db.connect(db_path) as conn:
+        eid = graph.get_or_create(
+            conn,
+            "github",
+            "bob-dev",
+            "Verified via bob.private@example.com",
+            name="Bob bob.private@example.com +1 555-333-4444",
+            bio="Maintainer",
+        )
+        graph.add_identity(conn, eid, "signal", "+1-555-888-9999", "Phone match +1 555-888-9999", 0.9)
+        graph.add_identity(conn, eid, "phone", "+1-555-777-6666", "Direct phone", 0.8)
+        graph.add_identity(
+            conn,
+            eid,
+            "x",
+            "bob.alt@example.com",
+            "Email proof bob.alt@example.com",
+            0.7,
+            url="https://x.com/bob.alt@example.com",
+        )
+        graph.add_owed(
+            conn,
+            who="Bob bob.owed@example.com",
+            thread_url="https://github.com/org/repo/issues/1",
+            repo="org/bob.repo@example.com",
+            entity_id=eid,
+            note="Call +1 555-111-2222 or email bob.note@example.com",
+        )
+        conn.execute(
+            "INSERT INTO dev_goals (title, repo, handle, status, created_at) VALUES (?, ?, ?, 'open', ?)",
+            ("Ship fix for carol.goal@example.com", "org/goal.secret@example.com", "bob-dev", db.utcnow()),
+        )
+        conn.commit()
+        doc = atlas.export_atlas(conn)
+
+    raw = json.dumps(doc)
+    for leaked in (
+        "bob.private@example.com",
+        "bob.private%40example.com",
+        "bob.alt@example.com",
+        "bob.alt%40example.com",
+        "bob.owed@example.com",
+        "bob.owed%40example.com",
+        "bob.repo@example.com",
+        "bob.repo%40example.com",
+        "bob.note@example.com",
+        "carol.goal@example.com",
+        "carol.goal%40example.com",
+        "goal.secret@example.com",
+        "goal.secret%40example.com",
+        "555-333-4444",
+        "555-888-9999",
+        "555-777-6666",
+        "555-111-2222",
+    ):
+        assert leaked not in raw, f"PII leaked into atlas export: {leaked}"
+    # Related IDs must still all resolve cleanly
+    ids = {it["id"] for it in doc["items"]}
+    for it in doc["items"]:
+        for rel in it["related"]:
+            assert rel in ids, f"dangling related id {rel}"
+
+
+def test_export_atlas_caches_reciprocity_once_per_entity(seeded, monkeypatch):
+    calls = 0
+    orig = graph.check_reciprocity
+
+    def counting(conn, eid):
+        nonlocal calls
+        calls += 1
+        return orig(conn, eid)
+
+    monkeypatch.setattr(graph, "check_reciprocity", counting)
+    entity_count = seeded.execute("SELECT COUNT(*) FROM entities WHERE kind != 'repo'").fetchone()[0]
+    atlas.export_atlas(seeded)
+    assert calls == entity_count
