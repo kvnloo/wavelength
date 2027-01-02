@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 import pytest
 
-from wavelength import cli, db, graph, mcp_server, playbooks, policy, pulse, sync_z0id
+from wavelength import atlas, cli, commons, db, graph, mcp_server, playbooks, policy, pulse, sync_z0id
 from wavelength.adapters.github import GitHubClient
 
 REPO = "Acme-Labs/Widget"
@@ -141,22 +141,21 @@ def test_mixed_case_playbook_is_readable_and_preflights_without_resync(conn):
     assert playbooks.preflight_pr(conn, REPO, "Fix", "body")["ok"] is True
 
 
-def test_normalize_merges_case_variants_newest_wins_and_keeps_policy_blocks(conn):
+def test_normalize_merges_case_variants_and_unions_rules_and_bans(conn):
     _raw_playbook(conn, REPO.lower(), _ago(30), rules=["old rule"], bans=["AI_BAN", "stale"], cap=2)
     _raw_playbook(conn, REPO, _ago(1), rules=["new rule"], bans=["fresh"])
     _raw_playbook(conn, "Other/Repo", _ago(1))
     with conn:
-        assert playbooks.normalize_repo_case(conn) == 2
-    assert [r[0] for r in conn.execute("SELECT repo FROM repo_playbooks ORDER BY repo")] == [
-        "acme-labs/widget", "other/repo"]
-    merged = playbooks.get_playbook(conn, REPO)
-    assert merged["rules"] == ["new rule"]
-    assert merged["bans"] == ["AI_BAN", "fresh"]
+        assert playbooks.normalize_repo_case(conn) == 1
+    assert [r[0] for r in conn.execute("SELECT repo FROM repo_playbooks ORDER BY repo")] == [REPO, "Other/Repo"]
+    merged = playbooks.get_playbook(conn, REPO.lower())
+    assert merged["rules"] == ["new rule", "old rule"]
+    assert merged["bans"] == ["AI_BAN", "fresh", "stale"]
     assert merged["max_open_prs"] == 2  # empty on the newer row, so the older value survives
     assert playbooks.normalize_repo_case(conn) == 0
 
 
-def test_sync_writes_lowercase_keys_and_repairs_existing_rows(tmp_path, db_path):
+def test_sync_keeps_one_row_per_repo_and_repairs_existing_rows(tmp_path, db_path):
     nexus = _nexus(tmp_path / "nexus.db", _ago(3))
     with db.connect(db_path) as conn:
         _raw_playbook(conn, REPO, _ago(40), rules=["older"])
@@ -164,7 +163,7 @@ def test_sync_writes_lowercase_keys_and_repairs_existing_rows(tmp_path, db_path)
         sync_z0id.sync_from_z0id(conn, nexus)
         sync_z0id.sync_from_z0id(conn, nexus)
         rows = conn.execute("SELECT repo, bans_json FROM repo_playbooks").fetchall()
-        assert [r["repo"] for r in rows] == [REPO.lower()]
+        assert [r["repo"] for r in rows] == [REPO]
         assert json.loads(rows[0]["bans_json"]) == ["AI_BAN", "never force push"]
 
 
@@ -458,3 +457,244 @@ def test_repo_collaborators_over_cli_and_mcp(conn, db_path, capsys):
     tools = mcp_server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
     schema = next(t for t in tools if t["name"] == "wavelength_repo_collaborators")["inputSchema"]
     assert schema["required"] == ["scope"] and set(schema["properties"]) == {"scope", "limit"}
+
+
+# --- review findings ------------------------------------------------------------------------
+
+def _sql(path, statement: str, args: tuple = ()) -> None:
+    con = sqlite3.connect(path)
+    with con:
+        con.execute(statement, args)
+    con.close()
+
+
+def _add_outreach(nexus, days: int) -> None:
+    _sql(nexus, "INSERT INTO touches(person_id, channel, repo, kind, url, ts) VALUES (2,'github',?,'pr',?,?)",
+         (REPO, f"{REPO_URL}/pull/{100 + days}", _ago(days)))
+
+
+def _bob(conn) -> int:
+    return graph.find_entity(conn, "github", "bob-builds")
+
+
+@pytest.mark.parametrize("new_touch_days", [1, None])
+def test_p1_1_new_hold_is_not_dated_from_an_earlier_thread(tmp_path, db_path, new_touch_days):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(60))
+    _sql(nexus, "UPDATE targets SET awaiting_recip=0 WHERE person_id=2")
+    with db.connect(db_path) as conn:
+        sync_z0id.sync_from_z0id(conn, nexus)
+        if new_touch_days:
+            _add_outreach(nexus, new_touch_days)
+        _sql(nexus, "UPDATE targets SET awaiting_recip=1 WHERE person_id=2")
+        for _ in range(2):
+            sync_z0id.sync_from_z0id(conn, nexus)
+            verdict = graph.check_contact_policy(conn, _bob(conn))
+            assert (verdict["allowed"], verdict["blocked_by"]) == (False, "AWAITING_RECIP")
+            stamp = _target_row(conn, _bob(conn))[1]
+            # Dated from the new outreach, or from when the hold was declared. Never from 60 days ago.
+            assert stamp[:10] == _ago(new_touch_days or 0)[:10]
+
+
+def test_p1_1_outreach_after_a_hold_ran_out_starts_a_new_timer(tmp_path, db_path):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(60))
+    with db.connect(db_path) as conn:
+        sync_z0id.sync_from_z0id(conn, nexus)
+        assert graph.check_reciprocity(conn, _bob(conn))["state"] == "UNTOUCHED"  # honestly expired
+        _add_outreach(nexus, 1)
+        sync_z0id.sync_from_z0id(conn, nexus)
+        assert _target_row(conn, _bob(conn))[1][:10] == _ago(1)[:10]
+        assert graph.check_reciprocity(conn, _bob(conn))["state"] == "AWAITING_RECIP"
+
+
+def test_p1_1_set_state_and_merge_keep_the_earlier_thread_closed(conn):
+    bob, alt = _person(conn, "bob-builds"), _person(conn, "bob-alt")
+    _touch(conn, bob, _ago(60))
+    graph.set_state(conn, bob, "AWAITING_RECIP")
+    assert graph.check_reciprocity(conn, bob)["state"] == "AWAITING_RECIP"
+    graph.merge_entities(conn, alt, bob)
+    assert graph.check_reciprocity(conn, alt)["state"] == "AWAITING_RECIP"
+
+
+def test_p1_2_outbound_dm_and_awaiting_keep_a_longer_cooldown(conn):
+    eid = _person(conn, "bob-builds")
+    deadline = _ago(-90)
+    _hold(conn, eid, "AWAITING_RECIP", _ago(20), deadline)
+    _touch(conn, eid, _ago(20), kind="dm")
+    graph.record_touch(conn, eid, "github", "out", "dm", "following up")
+    assert _target_row(conn, eid)[0::2] == ("AWAITING_RECIP", deadline)
+    recip = graph.check_reciprocity(conn, eid)
+    assert (recip["state"], recip["cooldown_until"]) == ("COOLDOWN_30D", deadline)
+    for state in ("COOLDOWN_30D", "AWAITING_RECIP", "VALUE_SHIPPED", "UNTOUCHED"):
+        graph.set_state(conn, eid, state)
+        assert _target_row(conn, eid)[2] == deadline, state
+    graph.record_touch(conn, eid, "github", "in", "dm", "they replied")
+    assert graph.check_reciprocity(conn, eid)["state"] == "WARM_BRIDGE"  # their reply still releases it
+
+
+@pytest.mark.parametrize("tier,kind", [
+    ("BLOCKED", "REPO_BLOCKED"), ("COOLDOWN", "REPO_COOLDOWN"),
+    ("AI_BAN_STUDY_ONLY", "AI_BAN"), ("AI_BAN", "AI_BAN"),
+])
+def test_p1_3_case_variants_keep_every_policy_block(tmp_path, db_path, tier, kind):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(3))
+    with db.connect(db_path) as conn:
+        _raw_playbook(conn, REPO, _ago(40), rules=["older rule"], bans=[tier, "older ban"])
+        _raw_playbook(conn, REPO.lower(), _ago(1), rules=["newer rule"], bans=["newer ban"])
+        # Before any re-sync, every reader already sees both rows.
+        assert policy.check_repo_policy(conn, REPO)["kind"] == kind
+        assert playbooks.get_playbook(conn, REPO)["bans"] == [tier, "newer ban", "older ban"]
+        assert playbooks.preflight_pr(conn, REPO, "Fix", "an older ban")["problems"][-1] == "repo bans: older ban"
+        for _ in range(2):
+            sync_z0id.sync_from_z0id(conn, nexus)
+            assert policy.check_repo_policy(conn, REPO)["kind"] == kind
+            assert tier in playbooks.get_playbook(conn, REPO)["bans"]
+
+
+def test_p1_3_source_case_variants_are_unioned(tmp_path, db_path):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(3))
+    _sql(nexus, "INSERT INTO repo_playbooks VALUES (?, 1, ?, ?, 'CARRIER_REVIEW')",
+         (REPO.lower(), json.dumps(["sign the commits"]), json.dumps(["BLOCKED"])))
+    with db.connect(db_path) as conn:
+        sync_z0id.sync_from_z0id(conn, nexus)
+        book = playbooks.get_playbook(conn, REPO)
+        assert set(book["rules"]) == {"run the tests", "sign the commits"}
+        assert set(book["bans"]) == {"BLOCKED", "never force push"}
+        assert book["max_open_prs"] == 1
+        assert conn.execute("SELECT COUNT(*) FROM repo_playbooks").fetchone()[0] == 1
+
+
+def test_p1_3_relearn_replaces_rules_but_keeps_an_audit_block(conn):
+    _raw_playbook(conn, REPO, _ago(9), rules=["stale rule"], bans=["BLOCKED", "AI_BAN"])
+    learned = playbooks.learn_playbook(conn, _fake_github({"CONTRIBUTING.md": "You must add tests.\n"}),
+                                       "acme-labs/widget")
+    assert learned["rules"] == ["You must add tests."] and learned["bans"] == ["BLOCKED"]
+
+
+@pytest.mark.parametrize("tier", ["AI_BAN", "BLOCKED", "COOLDOWN"])
+@pytest.mark.parametrize("stored_playbook", [False, True])
+def test_p1_4_preflight_agrees_with_the_repo_policy(db_path, tier, stored_playbook):
+    with db.connect(db_path) as conn:
+        conn.execute("INSERT INTO repo_intel(repo, topics_json, updated_at) VALUES (?,?,?)",
+                     (REPO, json.dumps([f"policy:{tier}"]), _ago(0)))
+        conn.commit()
+        if stored_playbook:
+            _raw_playbook(conn, REPO, _ago(1), rules=["run the tests"])
+    out = _mcp(db_path, "wavelength_playbook", {"repo": REPO.lower(), "title": "Fix", "body": "body"})
+    assert out["repo_policy"]["blocked"] is True and out["preflight"]["ok"] is False
+    assert out["repo_policy"]["kind"] in out["preflight"]["problems"][0]
+
+
+def test_p1_5_private_repo_text_is_redacted_and_never_exported(tmp_path, db_path):
+    email, path = "lead" + "@" + "example.com", "/" + "Users" + "/someone/notes.md"
+    doc = f"Agents must mail {email} first.\nNever commit {email} or {path}.\nAI agents should read {path}.\n"
+
+    def client(private: bool) -> GitHubClient:
+        def transport(method, url, headers, body):
+            if url.endswith("/repos/acme-labs/widget"):
+                return 200, {}, json.dumps({"default_branch": "main", "private": private}).encode()
+            found = url.endswith(("/contents/AGENTS.md", "/contents/CONTRIBUTING.md"))
+            return (200, {}, doc.encode()) if found else (404, {}, b"{}")
+
+        return GitHubClient(token="t", transport=transport)
+
+    nexus = _nexus(tmp_path / "nexus.db", _ago(3))
+    with db.connect(db_path) as conn:
+        sync_z0id.sync_from_z0id(conn, nexus)  # writes a public-looking source_url first
+        learned = playbooks.learn_playbook(conn, client(True), "acme-labs/widget")
+        assert learned["rules"] and learned["bans"]
+        stored = json.dumps([tuple(r) for r in conn.execute("SELECT * FROM repo_playbooks")])
+        assert "example" not in stored and "someone" not in stored and "example" not in learned["reviewers"]
+        assert conn.execute("SELECT source_url FROM repo_playbooks").fetchone()[0] == ""
+        assert commons.export_commons(conn)["playbooks"] == []
+        sync_z0id.sync_from_z0id(conn, nexus)
+        assert commons.export_commons(conn)["playbooks"] == []
+        # Made public: exportable again.
+        playbooks.learn_playbook(conn, client(False), "acme-labs/widget")
+        assert [b["repo"] for b in commons.export_commons(conn)["playbooks"]] == [REPO]
+
+
+def test_p1_5_export_redacts_rows_stored_by_earlier_versions(conn):
+    email = "lead" + "@" + "example.com"
+    _raw_playbook(conn, REPO, _ago(1), rules=[f"mail {email}"], bans=[email], sections=[email])
+    conn.execute("UPDATE repo_playbooks SET source_url=?", (REPO_URL,))
+    conn.commit()
+    assert email not in json.dumps(commons.export_commons(conn))
+
+
+def test_p2_1_one_atlas_card_per_repo(tmp_path, db_path):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(3))
+    _sql(nexus, "UPDATE repo_playbooks SET repo=?", (REPO.lower(),))
+    with db.connect(db_path) as conn:
+        conn.execute("INSERT INTO repo_intel(repo, updated_at) VALUES (?,?)", (REPO, _ago(0)))
+        _raw_playbook(conn, REPO.lower(), _ago(9))  # as an earlier version stored it
+        _raw_playbook(conn, "nousresearch/hermes-agent", _ago(9))  # not in this source
+        conn.execute("INSERT INTO repo_intel(repo, updated_at) VALUES ('NousResearch/hermes-agent', ?)", (_ago(0),))
+        conn.commit()
+        sync_z0id.sync_from_z0id(conn, nexus)
+        assert [r[0] for r in conn.execute("SELECT repo FROM repo_playbooks ORDER BY repo")] == [
+            REPO, "NousResearch/hermes-agent"]
+        cards = [i["id"] for i in atlas.export_atlas(conn, limit=0)["items"] if i["id"].startswith("repo:")]
+        assert cards
+        assert len(cards) == len({c.lower() for c in cards})
+        # Lookups stay case-insensitive, and a later store keeps the canonical casing.
+        playbooks.store_playbook(conn, "nousresearch/HERMES-agent", rules=["x"])
+        assert playbooks.get_playbook(conn, "NOUSRESEARCH/hermes-agent")["repo"] == "NousResearch/hermes-agent"
+
+
+def test_p2_2_your_own_comment_is_not_a_warm_friend(conn):
+    me, bob = _owner(conn), _person(conn, "bob-builds")
+    graph.add_edge(conn, me, bob, "commented_on", f"{REPO_URL}/issues/1")
+    card = graph.repo_collaborators(conn, REPO)["collaborators"][0]
+    assert card["relationship"] == "new_builder"
+    assert card["github_signals"]["counts"] == {"commented_on": 1}
+    assert graph.who(conn, "bob-builds")["warm_paths"][0]["warmth_tier"] != "warm"
+    graph.add_edge(conn, bob, me, "inbound_notif_comment", f"{REPO_URL}/issues/1")
+    assert graph.repo_collaborators(conn, REPO)["collaborators"][0]["relationship"] == "warm_friend"
+
+
+@pytest.mark.parametrize("bad", [
+    "lead" + "@" + "example.com/x", "acme/..", "../local", "acme/.", "login/oauth", "oauth/x", "settings/x",
+    "notifications/x", "orgs/x", "marketplace/x", "explore/x", "topics/x", "sponsors/x", "pulls/x", "issues/x",
+    "new/x", "a/b/c", "plain", "-acme/x",
+])
+def test_p2_3_slug_validator_rejects(bad):
+    assert graph.repo_slug(bad) == ""
+    assert graph.repo_from_url(f"https://github.com/{bad}") in ("", "a/b")  # a deeper path still names a repo
+
+
+def test_p2_3_slug_validator_accepts_real_repos():
+    for good in (REPO, "NousResearch/hermes-agent", "acme/new", "acme/.github", "a/b_c.d"):
+        assert graph.repo_slug(good) == good
+
+
+def test_p2_3_invalid_repo_data_never_reaches_who_or_pulse(tmp_path, db_path):
+    email = "lead" + "@" + "example.com"
+    bad = [email, "group/project", "login/oauth"]
+    nexus = _nexus(tmp_path / "nexus.db", _ago(3))
+    with db.connect(db_path) as conn:
+        sync_z0id.sync_from_z0id(conn, nexus)
+        bob = _bob(conn)
+        pulse.record_activity(conn, "bob-builds", email, "commit", "1")
+        pulse.record_activity(conn, "bob-builds", "group/project", "commit", "2", platform="gitlab")
+        _touch(conn, bob, _ago(1), repo="", summary="login/oauth")
+        with conn:
+            conn.execute("INSERT INTO touches(entity_id, channel, direction, kind, summary, url, occurred_at)"
+                         " VALUES (?,'github','out','pr','group/project','https://gitlab.com/group/project',?)",
+                         (bob, _ago(1)))
+        me = graph.owner_entity(conn)
+        graph.add_edge(conn, me, bob, "reviewed_by", "https://github.com/acme/../local")
+
+        def seen() -> str:
+            item = next(i for i in pulse.pulse_items(conn) if i["handle"] == "bob-builds")
+            return json.dumps([graph.who(conn, "bob-builds")["active_repos"], item["active_repos"], item["summary"]])
+
+        assert not any(x in seen() for x in [*bad, "acme/.."])
+        with conn:  # a row an earlier version stored
+            conn.execute("UPDATE dev_pulse SET active_repos_json=?, summary=? WHERE handle='bob-builds'",
+                         (json.dumps(bad[::2]), f"GitHub: repos: {email}"))
+        assert not any(x in seen() for x in bad)
+        sync_z0id.sync_from_z0id(conn, nexus)
+        row = conn.execute("SELECT active_repos_json, summary FROM dev_pulse WHERE handle='bob-builds'").fetchone()
+        assert REPO in row["active_repos_json"] and not any(x in "".join(row) for x in bad)
+        computed = pulse.compute_pulse(conn)
+        assert computed[0]["active_repos"] == []

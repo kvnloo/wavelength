@@ -32,10 +32,17 @@ def export_commons(conn: sqlite3.Connection) -> dict[str, Any]:
     links = [{"github": r["github"], "platform": r["platform"], "handle": r["handle"], "url": r["url"],
               "proof": r["proof"], "confidence": r["confidence"]} for r in rows]
     books = []
+    private = {r[0].removeprefix(playbooks.PRIVATE_REPO_KEY) for r in conn.execute(
+        "SELECT key FROM schema_meta WHERE key LIKE ?", (playbooks.PRIVATE_REPO_KEY + "%",))}
     for r in conn.execute("SELECT * FROM repo_playbooks WHERE source_url != '' ORDER BY repo"):
+        if r["repo"].lower() in private:
+            continue
+        # Redact again here: rows stored by earlier versions were not sanitized.
         books.append({"repo": r["repo"], "max_open_prs": r["max_open_prs"],
-                      "default_branch": r["default_branch"], "rules": json.loads(r["rules_json"]),
-                      "bans": json.loads(r["bans_json"]), "sections": json.loads(r["sections_json"]),
+                      "default_branch": r["default_branch"],
+                      "rules": playbooks.public_texts(json.loads(r["rules_json"])),
+                      "bans": playbooks.public_texts(json.loads(r["bans_json"])),
+                      "sections": playbooks.public_value(json.loads(r["sections_json"])),
                       "source_url": r["source_url"]})
     return {"schema": SCHEMA, "version": config.VERSION, "exported_at": utcnow(),
             "proof_links": links, "playbooks": books,

@@ -46,13 +46,16 @@ _SYNC_DM_RE = re.compile(
 # GitHub edges that record a real interaction between the owner and a person. ``shared_threads`` is
 # deliberately absent: its evidence is a bare repo URL, not a thread.
 GH_SIGNAL_EDGES = ("inbound_notif_mention", "inbound_notif_comment", "merged_by", "reviewed_by", "commented_on")
+# The subset that shows the other person acted too. Your own comment on their thread does not.
+_MUTUAL_EDGES = frozenset(GH_SIGNAL_EDGES) - {"commented_on"}
 _GH_REPO_URL_RE = re.compile(
     r"^https?://(?:www\.)?github\.com/([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)(?=[/?#]|$)", re.I)
-_REPO_SLUG_RE = re.compile(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+")
+_REPO_SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_.-]{1,100}")
 # First path segments on github.com that are site pages, not account names.
 _GH_RESERVED = frozenset({
-    "about", "apps", "collections", "features", "marketplace", "notifications", "orgs", "search",
-    "settings", "sponsors", "topics", "users",
+    "about", "account", "apps", "codespaces", "collections", "enterprises", "explore", "features", "issues",
+    "join", "login", "logout", "marketplace", "new", "notifications", "oauth", "orgs", "pricing", "pulls",
+    "search", "sessions", "settings", "signup", "sponsors", "stars", "topics", "trending", "users",
 })
 # Which edges say most about where someone works, when there is no timestamp to order by.
 _STRONG_REPO_EDGES = frozenset(GH_SIGNAL_EDGES) | {"contributed_to", "contributed_merged", "coauthored"}
@@ -289,6 +292,8 @@ def merge_entities(conn: sqlite3.Connection, keep: int, drop: int, *, commit: bo
                 (keep, tag, reason, paused_at),
             )
         conn.execute("UPDATE sync_map SET entity_id=? WHERE entity_id=?", (keep, drop))
+        _raise_hold_floor(conn, keep, _hold_floor(conn, drop))
+        conn.execute("DELETE FROM schema_meta WHERE key=?", (f"hold_floor:{drop}",))
         conn.execute("DELETE FROM entities WHERE id=?", (drop,))
         _refresh_aliases(conn, keep)
 
@@ -669,20 +674,42 @@ def summarize_touches(
     }
 
 
+def _hold_floor(conn: sqlite3.Connection, entity_id: int) -> str:
+    row = conn.execute("SELECT value FROM schema_meta WHERE key=?", (f"hold_floor:{entity_id}",)).fetchone()
+    return row[0] if row else ""
+
+
+def _raise_hold_floor(conn: sqlite3.Connection, entity_id: int, ts: str) -> None:
+    if ts > _hold_floor(conn, entity_id):
+        conn.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)", (f"hold_floor:{entity_id}", ts))
+
+
+def close_earlier_outreach(conn: sqlite3.Connection, entity_id: int, last_out: str) -> None:
+    """Call when a reply hold is first declared, with the outreach already on file before that.
+
+    Outreach whose reply window had closed by then belongs to an earlier thread: it must not date the
+    new hold, on this read or any later one. The caller owns the transaction.
+    """
+    if last_out and _days_since(last_out) > AWAITING_TIMEOUT_DAYS:
+        _raise_hold_floor(conn, entity_id, last_out)
+
+
 def latest_outbound_ts(conn: sqlite3.Connection, entity_id: int, *, before: str = "") -> str:
     """When you last reached out, from touch metadata. ``""`` without a dated outbound touch.
 
     A synced DM row that has later traffic (``sent`` > 0, direction ``in``) can only push the answer
     later, so a reply hold is never shortened by an older public touch. ``before`` drops stamps at or
-    after it: sync writes "now" on touches that had no source timestamp.
+    after it: sync writes "now" on touches that had no source timestamp. Outreach from an earlier thread
+    (see ``close_earlier_outreach``) is ignored.
     """
     outbound = dm = ""
+    floor = _hold_floor(conn, entity_id)
     for r in conn.execute("SELECT direction, summary, occurred_at FROM touches WHERE entity_id=?", (entity_id,)):
         m = _SYNC_DM_RE.match(str(r["summary"] or "").strip())
         if m and int(m.group(1)) <= 0:
             continue
         ts = norm_iso_ts(m.group(3) if m else r["occurred_at"])
-        if not ts or (before and ts >= before):
+        if not ts or ts <= floor or (before and ts >= before):
             continue
         if m:
             dm = max(dm, ts)
@@ -709,7 +736,13 @@ def set_state(conn: sqlite3.Connection, entity_id: int, state: str, note: str = 
         raise ValueError(f"unknown state {state!r}")
     cooldown = _iso_plus(COOLDOWN_DAYS) if state == "COOLDOWN_30D" else None
     with conn:
-        _target(conn, entity_id)
+        row = _target(conn, entity_id)
+        # Their reply releases a hold. Nothing you do may shorten or clear one that is still running.
+        held = norm_iso_ts(row["cooldown_until"])
+        if state not in ("WARM_BRIDGE", "PUBLIC_RECIP") and held > utcnow():
+            cooldown = max(held, cooldown or held)
+        if state == "AWAITING_RECIP" and row["state"] != "AWAITING_RECIP":
+            close_earlier_outreach(conn, entity_id, latest_outbound_ts(conn, entity_id))
         conn.execute("UPDATE targets SET state=?, state_changed_at=?, cooldown_until=?,"
                      " note=COALESCE(NULLIF(?, ''), note) WHERE entity_id=?",
                      (state, utcnow(), cooldown, note, entity_id))
@@ -963,20 +996,34 @@ def owed_items(conn: sqlite3.Connection, limit: int = 50, status: str = "open") 
 
 # --- GitHub repo signals (all read-only) ----------------------------------------------------
 
-def _repo_slug(text: str | None) -> str:
-    """``owner/repo`` when the whole string is one, else ``""``."""
+def repo_slug(text: str | None) -> str:
+    """``owner/repo`` when the whole string is a plausible GitHub repository, else ``""``."""
     slug = str(text or "").strip()
-    if not _REPO_SLUG_RE.fullmatch(slug) or slug.split("/")[0].lower() in _GH_RESERVED:
+    if not _REPO_SLUG_RE.fullmatch(slug) or ".." in slug or slug.endswith("/."):
         return ""
-    return slug
+    return "" if slug.split("/")[0].lower() in _GH_RESERVED else slug
+
+
+def valid_repos(items: Any) -> list[str]:
+    """The entries of a stored repo list that pass ``repo_slug``."""
+    return [x for x in items if isinstance(x, str) and repo_slug(x)] if isinstance(items, list) else []
 
 
 def repo_from_url(url: str | None) -> str:
     """``owner/repo`` from a github.com URL, else ``""``."""
-    m = _GH_REPO_URL_RE.match(str(url or "").strip())
-    if not m:
+    text = str(url or "").strip()
+    m = _GH_REPO_URL_RE.match(text)
+    if not m or ".." in re.split(r"[?#]", text, maxsplit=1)[0].split("/"):
         return ""
-    return _repo_slug(f"{m.group(1)}/{m.group(2).removesuffix('.git')}")
+    return repo_slug(f"{m.group(1)}/{m.group(2).removesuffix('.git')}")
+
+
+def _touch_repo(url: str | None, summary: str | None) -> str:
+    """The GitHub repo of a touch. A URL on another site means the summary is not a GitHub slug either."""
+    text = str(url or "").strip()
+    if re.match(r"https?://(?!(?:www\.)?github\.com/)", text, re.I):
+        return ""
+    return repo_from_url(text) or repo_slug(summary)
 
 
 def _github_handles(conn: sqlite3.Connection, entity_id: int) -> list[str]:
@@ -993,17 +1040,18 @@ def entity_repos(conn: sqlite3.Connection, entity_id: int, *, include_pulse: boo
     pulsed: list[str] = []
     for handle in handles:
         dated += [(r[0], r[1]) for r in conn.execute(
-            "SELECT occurred_at, repo FROM activity WHERE handle=? AND repo != ''", (handle,))]
+            "SELECT occurred_at, repo FROM activity WHERE handle=? AND platform='github'", (handle,))
+            if repo_slug(r[1])]
         if include_pulse:
             row = conn.execute("SELECT active_repos_json FROM dev_pulse WHERE handle=?", (handle,)).fetchone()
             try:
                 stored = json.loads(row[0]) if row else []
             except ValueError:
                 stored = []
-            pulsed += [x for x in stored if isinstance(x, str)] if isinstance(stored, list) else []
+            pulsed += valid_repos(stored)
     for r in conn.execute(
             "SELECT occurred_at, summary, url FROM touches WHERE entity_id=? AND channel='github'", (entity_id,)):
-        repo = repo_from_url(r["url"]) or _repo_slug(r["summary"])
+        repo = _touch_repo(r["url"], r["summary"])
         if repo:
             dated.append((r["occurred_at"], repo))
     # Edge timestamps are import stamps, so order edges by strength instead of recency.
@@ -1124,7 +1172,7 @@ def _scope_matches(conn: sqlite3.Connection, scope: str, like: str) -> tuple[
     entities = conn.execute("SELECT id, name, url FROM entities WHERE kind='repo'"
                             " AND (name LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\')", (like, like)).fetchall()
     for e in entities:
-        repo = repo_from_url(e["url"]) or _repo_slug(e["name"])
+        repo = repo_from_url(e["url"]) or repo_slug(e["name"])
         if not _repo_in_scope(repo, scope):
             continue
         for r in conn.execute("SELECT src_id, dst_id, kind FROM graph_edges WHERE src_id=? OR dst_id=?",
@@ -1132,7 +1180,7 @@ def _scope_matches(conn: sqlite3.Connection, scope: str, like: str) -> tuple[
             hit(r["dst_id"] if r["src_id"] == e["id"] else r["src_id"], repo, r["kind"])
     for r in conn.execute("SELECT entity_id, summary, url FROM touches WHERE channel='github'"
                           " AND (summary LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\')", (like, like)):
-        repo = repo_from_url(r["url"]) or _repo_slug(r["summary"])
+        repo = _touch_repo(r["url"], r["summary"])
         if _repo_in_scope(repo, scope):
             hit(r["entity_id"], repo)
     for r in conn.execute("SELECT entity_id, who, repo, thread_url, status FROM owed_queue"
@@ -1164,7 +1212,7 @@ def _collaborator(conn: sqlite3.Connection, entity_id: int, name: str, owner_id:
         relationship = "blocked"
     elif state == "AWAITING_RECIP":
         relationship = "awaiting"
-    elif signals["counts"] or state in ("PUBLIC_RECIP", "WARM_BRIDGE"):
+    elif _MUTUAL_EDGES & signals["counts"].keys() or state in ("PUBLIC_RECIP", "WARM_BRIDGE"):
         relationship = "warm_friend"
     else:
         relationship = "new_builder"

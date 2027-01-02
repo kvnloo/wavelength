@@ -4766,18 +4766,23 @@ def check_repo_policy(conn: sqlite3.Connection, repo: str) -> dict[str, Any]:
                     _consider(lic["kind"], lic["reason"])
 
     if "repo_playbooks" in tables:
-        pb = conn.execute(
-            "SELECT bans_json FROM repo_playbooks WHERE LOWER(repo)=LOWER(?) LIMIT 1",
+        # Every case variant counts: any one of them may carry the block.
+        rows = conn.execute(
+            "SELECT bans_json FROM repo_playbooks WHERE LOWER(repo)=LOWER(?) ORDER BY repo",
             (target,),
-        ).fetchone()
-        if pb is not None:
+        ).fetchall()
+        if rows:
             found = True
             _rank_pb = {"LICENSE_RIDER": 20, "AI_BAN": 30, "REPO_BLOCKED": 40, "REPO_COOLDOWN": 80}
-            try:
-                bans = json.loads(pb["bans_json"] or "[]")
-            except ValueError:
-                bans = []
-            for item in bans if isinstance(bans, list) else []:
+            bans = []
+            for pb in rows:
+                try:
+                    parsed = json.loads(pb["bans_json"] or "[]")
+                except ValueError:
+                    continue
+                if isinstance(parsed, list):
+                    bans += parsed
+            for item in bans:
                 s = str(item or "").strip()
                 tb = policy_tier_block(s)
                 if tb:

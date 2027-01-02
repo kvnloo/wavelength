@@ -33,7 +33,7 @@ def compute_pulse(conn: sqlite3.Connection, window_days: int = 30, persist: bool
     """Rank people by recency-weighted activity inside the window."""
     now = now or datetime.now(timezone.utc)
     cutoff = (now - timedelta(days=window_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    rows = conn.execute("SELECT handle, repo, kind, occurred_at FROM activity WHERE occurred_at >= ?",
+    rows = conn.execute("SELECT handle, platform, repo, kind, occurred_at FROM activity WHERE occurred_at >= ?",
                         (cutoff,)).fetchall()
     people: dict[str, dict[str, Any]] = {}
     for r in rows:
@@ -41,7 +41,7 @@ def compute_pulse(conn: sqlite3.Connection, window_days: int = 30, persist: bool
         age = max((now - when).total_seconds() / 86400, 0.0)
         p = people.setdefault(r["handle"], {"score": 0.0, "repos": set(), "commits": 0, "kinds": {}})
         p["score"] += WEIGHTS.get(r["kind"], 0.5) * 0.5 ** (age / HALF_LIFE_DAYS)
-        if r["repo"]:
+        if r["platform"] == "github" and graph.repo_slug(r["repo"]):
             p["repos"].add(r["repo"])
         p["commits"] += r["kind"] == "commit"
         p["kinds"][r["kind"]] = p["kinds"].get(r["kind"], 0) + 1
@@ -72,7 +72,11 @@ def pulse_items(conn: sqlite3.Connection, limit: int = 30) -> list[dict[str, Any
     rows = conn.execute("SELECT * FROM dev_pulse ORDER BY score DESC, handle LIMIT ?", (limit,)).fetchall()
     items = []
     for r in rows:
-        repos, summary = json.loads(r["active_repos_json"]), r["summary"]
+        stored, summary = json.loads(r["active_repos_json"]), r["summary"]
+        repos = graph.valid_repos(stored)
+        # A derived summary written from a bad repo list is derived again.
+        if repos != stored and summary.startswith("GitHub: "):
+            summary = ""
         if not repos or not summary:
             eid = graph.find_entity(conn, "github", r["handle"])
             if eid is not None:
