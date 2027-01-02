@@ -35,6 +35,8 @@ SOURCE_PRIVATE_KEY = "source_private:"
 # the record and is never dropped. ``visibility`` is set only when a document read found GitHub reporting
 # the repo as public.
 _PROVENANCE = "ban_provenance"
+# The open-PR cap each owner last reported; ``max_open_prs`` holds the stricter of the two.
+_CAPS = "cap_provenance"
 _VISIBILITY = "visibility"
 
 
@@ -134,6 +136,18 @@ def _join_sections(headings: list[str], extra: list[dict[str, Any]], owners: dic
     return json.dumps(items)
 
 
+def _stricter(*caps: int | None) -> int | None:
+    return min((c for c in caps if c is not None), default=None)
+
+
+def _split_caps(extra: list[dict[str, Any]]) -> tuple[dict[str, int | None], list[dict[str, Any]]]:
+    """Metadata objects as (cap per owner, everything else)."""
+    records = [x[_CAPS] for x in extra if isinstance(x.get(_CAPS), dict)]
+    caps = {owner: _stricter(*(r.get(owner) for r in records if isinstance(r.get(owner), int)))
+            for owner in ("source", "learned")}
+    return caps, [x for x in extra if _CAPS not in x]
+
+
 def _ordered_bans(bans: list[str]) -> list[str]:
     """Unique bans, structured blocks first."""
     return sorted(dict.fromkeys(bans), key=lambda b: policy_tier_block(b) is None)
@@ -175,9 +189,12 @@ def store_playbook(conn: sqlite3.Connection, repo: str, max_open_prs: int | None
     with conn:
         prior = _take_rows(conn, repo)
         merged_bans, owners = _replace_bans(prior, "learned", public_texts(bans or []))
-        extra = split_sections(prior["sections_json"])[1] if prior else []
+        caps, extra = _split_caps(split_sections(prior["sections_json"])[1] if prior else [])
+        caps["learned"] = max_open_prs
+        extra.append({_CAPS: caps})
         _insert(conn, {
-            "repo": canonical_repo(conn, prior["repo"] if prior else repo), "max_open_prs": max_open_prs,
+            "repo": canonical_repo(conn, prior["repo"] if prior else repo),
+            "max_open_prs": _stricter(*caps.values()),
             "default_branch": default_branch or "main", "rules_json": json.dumps(public_texts(rules or [])),
             "bans_json": json.dumps(merged_bans), "reviewers_json": json.dumps(public_texts(reviewers or [])),
             "sections_json": _join_sections(public_texts(sections or []), extra, owners, public),
@@ -193,15 +210,20 @@ def store_source_playbook(conn: sqlite3.Connection, repo: str, *, max_open_prs: 
     """
     prior = _take_rows(conn, repo)
     merged_bans, owners = _replace_bans(prior, "source", bans)
-    headings = split_sections(prior["sections_json"])[0] if prior else []
-    if max_open_prs is None and prior:
-        max_open_prs = prior["max_open_prs"]
+    headings, extra = split_sections(prior["sections_json"])[:2] if prior else ([], [])
+    caps = _split_caps(extra)[0]
+    recorded = _stricter(*caps.values()) is not None
+    caps["source"] = max_open_prs
+    max_open_prs = _stricter(*caps.values())
+    if max_open_prs is None and not recorded and prior:
+        max_open_prs = prior["max_open_prs"]  # stored before caps had owners
     _insert(conn, {
         "repo": repo, "max_open_prs": max_open_prs,
         "default_branch": prior["default_branch"] if prior else "main",
         "rules_json": json.dumps(list(dict.fromkeys(rules))), "bans_json": json.dumps(merged_bans),
         "reviewers_json": prior["reviewers_json"] if prior else "[]",
-        "sections_json": _join_sections(headings, [{"archetype": a} for a in archetypes], owners, False),
+        "sections_json": _join_sections(headings, [*({"archetype": a} for a in archetypes), {_CAPS: caps}],
+                                        owners, False),
         "source_url": prior["source_url"] if prior else source_url, "updated_at": updated_at})
 
 
@@ -232,11 +254,12 @@ def _merge_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
     for col in ("rules_json", "bans_json"):
         items = [x for r in rows for x in _json_list(r[col]) if isinstance(x, str)]
         merged[col] = json.dumps(_ordered_bans(items) if col == "bans_json" else list(dict.fromkeys(items)))
-    merged["max_open_prs"] = min((r["max_open_prs"] for r in rows if r["max_open_prs"] is not None), default=None)
+    merged["max_open_prs"] = _stricter(*(r["max_open_prs"] for r in rows))
     if len(rows) > 1:
         parts = [split_sections(r["sections_json"]) for r in rows]
+        caps, extra = _split_caps([x for p in parts for x in p[1]])
         merged["sections_json"] = _join_sections(
-            [h for p in parts for h in p[0]], [x for p in parts for x in p[1]],
+            [h for p in parts for h in p[0]], [*extra, {_CAPS: caps}],
             {k: [b for p in parts for b in p[2][k]] for k in ("source", "learned")},
             all(p[3] for p in parts))
     return merged

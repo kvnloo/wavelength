@@ -991,3 +991,27 @@ def test_r2_p1_1_a_future_dated_source_touch_does_not_date_a_hold_ahead(tmp_path
     with db.connect(db_path) as conn:
         sync_z0id.sync_from_z0id(conn, nexus)
         assert _target_row(conn, _bob(conn))[1] <= db.utcnow()
+
+
+def test_r2_p1_4_each_refresh_replaces_only_its_own_pr_cap(tmp_path, db_path):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(3))  # source cap: 3
+
+    def cap() -> int | None:
+        return playbooks.get_playbook(conn, REPO)["max_open_prs"]
+
+    def learn(text: str = "") -> None:
+        playbooks.learn_playbook(conn, _fake_github({"CONTRIBUTING.md": text} if text else {}), "acme-labs/widget")
+
+    with db.connect(db_path) as conn:
+        sync_z0id.sync_from_z0id(conn, nexus)
+        learn()
+        assert cap() == 3  # a read that finds no cap cannot lift the source's
+        learn("Please keep at most 1 open PRs.\n")
+        sync_z0id.sync_from_z0id(conn, nexus)
+        assert cap() == 1  # the source cannot loosen what the repo's own docs say
+        learn()
+        assert cap() == 3
+        _sql(nexus, "DELETE FROM repo_playbooks")
+        _sql(nexus, "INSERT INTO repo_playbooks VALUES (?, NULL, '[]', '[]', '')", (REPO,))
+        sync_z0id.sync_from_z0id(conn, nexus)
+        assert cap() is None  # lifted at the source
