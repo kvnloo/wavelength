@@ -7,6 +7,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from . import graph
 from .db import utcnow
 
 WEIGHTS = {"commit": 1.0, "pr": 3.0, "review": 2.0, "issue": 1.0, "release": 4.0}
@@ -67,10 +68,19 @@ def compute_pulse(conn: sqlite3.Connection, window_days: int = 30, persist: bool
 
 
 def pulse_items(conn: sqlite3.Connection, limit: int = 30) -> list[dict[str, Any]]:
+    """Stored pulse rows. Empty repos or summaries are filled from touches and edges, without writing."""
     rows = conn.execute("SELECT * FROM dev_pulse ORDER BY score DESC, handle LIMIT ?", (limit,)).fetchall()
-    return [{"handle": r["handle"], "label": r["label"], "score": r["score"],
-             "active_repos": json.loads(r["active_repos_json"]),
-             "recent_commits": r["recent_commits"], "summary": r["summary"]} for r in rows]
+    items = []
+    for r in rows:
+        repos, summary = json.loads(r["active_repos_json"]), r["summary"]
+        if not repos or not summary:
+            eid = graph.find_entity(conn, "github", r["handle"])
+            if eid is not None:
+                repos = repos or graph.entity_repos(conn, eid, include_pulse=False)
+                summary = summary or graph.github_activity_summary(conn, eid, repos)
+        items.append({"handle": r["handle"], "label": r["label"], "score": r["score"], "active_repos": repos,
+                      "recent_commits": r["recent_commits"], "summary": summary})
+    return items
 
 
 # --- commit goal DAG --------------------------------------------------------------------------

@@ -85,6 +85,7 @@ wavelength ingest relme https://your-site.example/
 wavelength ingest feed "https://www.youtube.com/feeds/videos.xml?channel_id=UC..."
 wavelength radar --scan examples/orgs.example.json
 wavelength playbook acme-labs/widget --learn
+wavelength repo widget                       # who to work with around a repo, owner or name fragment
 ```
 
 GitHub calls use `GITHUB_TOKEN` or `GH_TOKEN` if set, otherwise the `gh` CLI if it is installed.
@@ -106,7 +107,7 @@ Add it to any MCP client:
 { "mcpServers": { "wavelength": { "command": "wavelength-mcp" } } }
 ```
 
-Tools: `wavelength_who`, `wavelength_search`, `wavelength_path`, `wavelength_owed`, `wavelength_radar`, `wavelength_pulse`, `wavelength_playbook`, `wavelength_draft_dm_context`, `wavelength_add_proof`. The server speaks JSON-RPC 2.0 over stdio.
+Tools: `wavelength_who`, `wavelength_search`, `wavelength_path`, `wavelength_owed`, `wavelength_radar`, `wavelength_pulse`, `wavelength_playbook`, `wavelength_draft_dm_context`, `wavelength_add_proof`, `wavelength_repo_collaborators`. The server speaks JSON-RPC 2.0 over stdio.
 
 ## HTTP API & Radial Atlas Host
 

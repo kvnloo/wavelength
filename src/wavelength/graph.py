@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from itertools import islice
 from typing import Any
 
-from . import config
+from . import config, playbooks, policy
 from .db import utcnow
 
 PROOF_REL_ME = "REL_ME_RECIPROCAL"
@@ -40,6 +41,22 @@ _RESOLVE_PLATFORMS = frozenset({
 _SYNC_DM_RE = re.compile(
     r"^sync:(?:[a-z_]+\s+)?sent=(\d+)\s+recv=(\d+)(?:\s+last=([0-9TZ:-]+))?(?:\s+flags=([a-z0-9_,]+))?"
 )
+
+
+# GitHub edges that record a real interaction between the owner and a person. ``shared_threads`` is
+# deliberately absent: its evidence is a bare repo URL, not a thread.
+GH_SIGNAL_EDGES = ("inbound_notif_mention", "inbound_notif_comment", "merged_by", "reviewed_by", "commented_on")
+_GH_REPO_URL_RE = re.compile(
+    r"^https?://(?:www\.)?github\.com/([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)(?=[/?#]|$)", re.I)
+_REPO_SLUG_RE = re.compile(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+")
+# First path segments on github.com that are site pages, not account names.
+_GH_RESERVED = frozenset({
+    "about", "apps", "collections", "features", "marketplace", "notifications", "orgs", "search",
+    "settings", "sponsors", "topics", "users",
+})
+# Which edges say most about where someone works, when there is no timestamp to order by.
+_STRONG_REPO_EDGES = frozenset(GH_SIGNAL_EDGES) | {"contributed_to", "contributed_merged", "coauthored"}
+_WEAK_REPO_EDGES = ONE_WAY_INTEREST_EDGES | {"shared_threads"}
 
 
 class IdentityConflict(ValueError):
@@ -652,6 +669,35 @@ def summarize_touches(
     }
 
 
+def latest_outbound_ts(conn: sqlite3.Connection, entity_id: int, *, before: str = "") -> str:
+    """When you last reached out, from touch metadata. ``""`` without a dated outbound touch.
+
+    A synced DM row that has later traffic (``sent`` > 0, direction ``in``) can only push the answer
+    later, so a reply hold is never shortened by an older public touch. ``before`` drops stamps at or
+    after it: sync writes "now" on touches that had no source timestamp.
+    """
+    outbound = dm = ""
+    for r in conn.execute("SELECT direction, summary, occurred_at FROM touches WHERE entity_id=?", (entity_id,)):
+        m = _SYNC_DM_RE.match(str(r["summary"] or "").strip())
+        if m and int(m.group(1)) <= 0:
+            continue
+        ts = norm_iso_ts(m.group(3) if m else r["occurred_at"])
+        if not ts or (before and ts >= before):
+            continue
+        if m:
+            dm = max(dm, ts)
+        if r["direction"] == "out":
+            outbound = max(outbound, ts)
+    return max(outbound, dm) if outbound else ""
+
+
+def awaiting_since(conn: sqlite3.Connection, entity_id: int, stored: str, *, before: str = "") -> str:
+    """Start of an AWAITING_RECIP hold: the real outbound touch when it predates the stored stamp."""
+    real = latest_outbound_ts(conn, entity_id, before=before)
+    current = norm_iso_ts(stored)
+    return real if real and (not current or real < current) else stored
+
+
 def _target(conn: sqlite3.Connection, entity_id: int) -> sqlite3.Row:
     conn.execute("INSERT OR IGNORE INTO targets(entity_id, state, state_changed_at) VALUES (?, 'UNTOUCHED', ?)",
                  (entity_id, utcnow()))
@@ -669,8 +715,12 @@ def set_state(conn: sqlite3.Connection, entity_id: int, state: str, note: str = 
                      (state, utcnow(), cooldown, note, entity_id))
 
 
-def check_reciprocity(conn: sqlite3.Connection, entity_id: int) -> dict[str, Any]:
-    """Can you DM this person yet? Enforces cooldowns, opt-outs, recency, and value-first."""
+def check_reciprocity(conn: sqlite3.Connection, entity_id: int, persist: bool = False) -> dict[str, Any]:
+    """Can you DM this person yet? Enforces cooldowns, opt-outs, recency, and value-first.
+
+    Read-only by default: the 14-day no-reply timeout and cooldown expiry are computed in memory.
+    Explicit write paths pass ``persist=True`` to store the transition.
+    """
     t = conn.execute("SELECT * FROM targets WHERE entity_id=?", (entity_id,)).fetchone()
     tsum = summarize_touches(conn, entity_id)
 
@@ -719,26 +769,25 @@ def check_reciprocity(conn: sqlite3.Connection, entity_id: int) -> dict[str, Any
         return _finish("UNTOUCHED", False, "value-first: ship a PR, review or public reply before a DM")
 
     state = t["state"]
-    if state == "AWAITING_RECIP" and _days_since(t["state_changed_at"]) > AWAITING_TIMEOUT_DAYS:
-        try:
-            prev_cd = norm_iso_ts(t["cooldown_until"])
-            set_state(conn, entity_id, "COOLDOWN_30D", "no reply; auto cooldown")
-            t = conn.execute("SELECT * FROM targets WHERE entity_id=?", (entity_id,)).fetchone()
-            new_cd = norm_iso_ts(t["cooldown_until"])
-            if prev_cd and (not new_cd or prev_cd > new_cd):
-                with conn:
-                    conn.execute("UPDATE targets SET cooldown_until=? WHERE entity_id=?", (prev_cd, entity_id))
-                t = conn.execute("SELECT * FROM targets WHERE entity_id=?", (entity_id,)).fetchone()
-            state = t["state"]
-        except sqlite3.OperationalError:
-            pass
-    if state == "COOLDOWN_30D" and t["cooldown_until"] and utcnow() >= t["cooldown_until"]:
-        try:
-            set_state(conn, entity_id, "UNTOUCHED", "cooldown elapsed")
-        except sqlite3.OperationalError:
-            pass
-        return _finish("UNTOUCHED", False, "cooldown elapsed; ship value first before reaching out again")
+    since = t["state_changed_at"]
     cooldown = norm_iso_ts(t["cooldown_until"]) or (t["cooldown_until"] or None)
+    if state == "AWAITING_RECIP":
+        since = awaiting_since(conn, entity_id, since)
+        started = _parse_utc(since)
+        if started is not None and _days_since(since) > AWAITING_TIMEOUT_DAYS:
+            # Dated from the outreach, not from this read, so the cooldown can actually elapse.
+            auto = (started + timedelta(days=AWAITING_TIMEOUT_DAYS + COOLDOWN_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            state = "COOLDOWN_30D"
+            cooldown = max(auto, cooldown or auto)  # never drop a longer merged cooldown
+            if persist:
+                with conn:
+                    conn.execute(
+                        "UPDATE targets SET state=?, state_changed_at=?, cooldown_until=?, note=? WHERE entity_id=?",
+                        (state, utcnow(), cooldown, "no reply; auto cooldown", entity_id))
+    if state == "COOLDOWN_30D" and cooldown and utcnow() >= cooldown:
+        if persist:
+            set_state(conn, entity_id, "UNTOUCHED", "cooldown elapsed")
+        return _finish("UNTOUCHED", False, "cooldown elapsed; ship value first before reaching out again")
     if state == "DO_NOT_CONTACT":
         return _finish(state, False, "marked do-not-contact; do not reach out")
     if cooldown and utcnow() < cooldown:
@@ -746,7 +795,7 @@ def check_reciprocity(conn: sqlite3.Connection, entity_id: int) -> dict[str, Any
     if state == "COOLDOWN_30D":
         return _finish(state, False, f"in cooldown until {cooldown}", cooldown)
     if state == "AWAITING_RECIP":
-        return _finish(state, False, f"already reached out on {t['state_changed_at']}; wait for a reply")
+        return _finish(state, False, f"already reached out on {since}; wait for a reply")
     if state == "UNTOUCHED":
         if tsum["one_sided_channels"]:
             ch = tsum["one_sided_channels"][0]
@@ -859,6 +908,9 @@ def record_touch(conn: sqlite3.Connection, entity_id: int, channel: str, directi
     if direction not in ("out", "in"):
         raise ValueError("direction must be 'out' or 'in'")
     summary = summary.strip()[:SUMMARY_MAX]
+    if direction == "out":
+        # Store any elapsed hold first, so a new outreach starts a new timer.
+        check_reciprocity(conn, entity_id, persist=True)
     with conn:
         cur = conn.execute(
             "INSERT INTO touches(entity_id, channel, direction, kind, summary, url, occurred_at)"
@@ -909,6 +961,105 @@ def owed_items(conn: sqlite3.Connection, limit: int = 50, status: str = "open") 
     return [dict(r) for r in rows]
 
 
+# --- GitHub repo signals (all read-only) ----------------------------------------------------
+
+def _repo_slug(text: str | None) -> str:
+    """``owner/repo`` when the whole string is one, else ``""``."""
+    slug = str(text or "").strip()
+    if not _REPO_SLUG_RE.fullmatch(slug) or slug.split("/")[0].lower() in _GH_RESERVED:
+        return ""
+    return slug
+
+
+def repo_from_url(url: str | None) -> str:
+    """``owner/repo`` from a github.com URL, else ``""``."""
+    m = _GH_REPO_URL_RE.match(str(url or "").strip())
+    if not m:
+        return ""
+    return _repo_slug(f"{m.group(1)}/{m.group(2).removesuffix('.git')}")
+
+
+def _github_handles(conn: sqlite3.Connection, entity_id: int) -> list[str]:
+    return [r[0] for r in conn.execute(
+        "SELECT handle FROM identities WHERE entity_id=? AND platform='github' ORDER BY confidence DESC, handle",
+        (entity_id,))]
+
+
+def entity_repos(conn: sqlite3.Connection, entity_id: int, *, include_pulse: bool = True,
+                 limit: int = 10) -> list[str]:
+    """Repos someone is tied to: dated activity and touches first, then pulse, then edge evidence."""
+    handles = _github_handles(conn, entity_id)
+    dated: list[tuple[str, str]] = []
+    pulsed: list[str] = []
+    for handle in handles:
+        dated += [(r[0], r[1]) for r in conn.execute(
+            "SELECT occurred_at, repo FROM activity WHERE handle=? AND repo != ''", (handle,))]
+        if include_pulse:
+            row = conn.execute("SELECT active_repos_json FROM dev_pulse WHERE handle=?", (handle,)).fetchone()
+            try:
+                stored = json.loads(row[0]) if row else []
+            except ValueError:
+                stored = []
+            pulsed += [x for x in stored if isinstance(x, str)] if isinstance(stored, list) else []
+    for r in conn.execute(
+            "SELECT occurred_at, summary, url FROM touches WHERE entity_id=? AND channel='github'", (entity_id,)):
+        repo = repo_from_url(r["url"]) or _repo_slug(r["summary"])
+        if repo:
+            dated.append((r["occurred_at"], repo))
+    # Edge timestamps are import stamps, so order edges by strength instead of recency.
+    edges: list[tuple[int, float, str]] = []
+    for r in conn.execute(
+            "SELECT kind, weight, evidence_url FROM graph_edges WHERE src_id=? OR dst_id=?", (entity_id, entity_id)):
+        repo = repo_from_url(r["evidence_url"])
+        if repo:
+            rank = 0 if r["kind"] in _STRONG_REPO_EDGES else 2 if r["kind"] in _WEAK_REPO_EDGES else 1
+            edges.append((rank, -float(r["weight"] or 0), repo))
+    ordered = [repo for _, repo in sorted(dated, reverse=True)] + pulsed + [repo for _, _, repo in sorted(edges)]
+    unique: dict[str, str] = {}
+    for repo in ordered:
+        unique.setdefault(repo.lower(), repo)
+    return list(unique.values())[:limit]
+
+
+def github_signals(conn: sqlite3.Connection, entity_id: int, owner_id: int | None) -> dict[str, Any]:
+    """GitHub edges between you and this person, by kind. Informational: never grants ``can_dm``.
+
+    ``commented_on`` is your comment on their thread; the other kinds are their actions toward you.
+    Edges are unique per (pair, kind), so a count is not a number of pull requests or comments.
+    """
+    counts: dict[str, int] = {}
+    repos: dict[str, str] = {}
+    if owner_id is not None and owner_id != entity_id:
+        marks = ",".join("?" * len(GH_SIGNAL_EDGES))
+        for r in conn.execute(
+                f"SELECT kind, evidence_url FROM graph_edges WHERE kind IN ({marks})"
+                " AND ((src_id=? AND dst_id=?) OR (src_id=? AND dst_id=?)) ORDER BY kind, evidence_url",
+                (*GH_SIGNAL_EDGES, owner_id, entity_id, entity_id, owner_id)):
+            repo = repo_from_url(r["evidence_url"])
+            if not repo:
+                continue
+            counts[r["kind"]] = counts.get(r["kind"], 0) + 1
+            repos.setdefault(repo.lower(), repo)
+    return {"counts": counts, "sample_repos": list(repos.values())[:5]}
+
+
+def github_activity_summary(conn: sqlite3.Connection, entity_id: int, repos: list[str]) -> str:
+    """One line of counts, dates, edge kinds and repo names. No names, titles or message text."""
+    count, last = conn.execute(
+        "SELECT COUNT(*), MAX(occurred_at) FROM touches WHERE entity_id=? AND channel='github'",
+        (entity_id,)).fetchone()
+    kinds = github_signals(conn, entity_id, owner_entity(conn))["counts"]
+    parts = []
+    if count:
+        parts.append(f"{count} touch{'es' if count != 1 else ''}, last {str(last)[:10]}")
+    if kinds:
+        parts.append(", ".join(sorted(kinds)))
+    if repos:
+        more = f" +{len(repos) - 3} more" if len(repos) > 3 else ""
+        parts.append(f"repos: {', '.join(repos[:3])}{more}")
+    return f"GitHub: {'; '.join(parts)}"[:SUMMARY_MAX] if parts else ""
+
+
 # --- collaborator card ----------------------------------------------------------------------
 
 def who(conn: sqlite3.Connection, handle: str, platform: str = "github") -> dict[str, Any]:
@@ -917,18 +1068,12 @@ def who(conn: sqlite3.Connection, handle: str, platform: str = "github") -> dict
         eid = resolve(conn, handle, platform=platform)
     if eid is None:
         return {"found": False, "entity": None, "identities": [], "reciprocity": None,
-                "warm_paths": [], "active_repos": [], "owed_threads": [], "touches_summary": None}
+                "warm_paths": [], "active_repos": [], "owed_threads": [], "touches_summary": None,
+                "github_signals": {"counts": {}, "sample_repos": []}}
     idents = [{k: i[k] for k in ("platform", "handle", "url", "proof", "confidence")}
               for i in identities_of(conn, eid)]
     me = owner_entity(conn)
     paths = find_warm_paths(conn, me, eid) if me and me != eid else []
-    gh = [i["handle"] for i in idents if i["platform"] == "github"]
-    repos: list[str] = []
-    if gh:
-        marks = ",".join("?" * len(gh))
-        repos = [r[0] for r in conn.execute(
-            f"SELECT repo FROM activity WHERE handle IN ({marks}) AND repo != ''"
-            " GROUP BY repo ORDER BY MAX(occurred_at) DESC LIMIT 10", gh)]
     owed = [dict(r) for r in conn.execute(
         "SELECT repo, thread_url, who, status FROM owed_queue WHERE entity_id=? AND status='open'"
         " ORDER BY created_at DESC", (eid,))]
@@ -936,7 +1081,177 @@ def who(conn: sqlite3.Connection, handle: str, platform: str = "github") -> dict
             "reciprocity": check_reciprocity(conn, eid),
             "project_pauses": list_project_pauses(conn, entity_id=eid),
             "touches_summary": summarize_touches(conn, eid),
-            "warm_paths": paths, "active_repos": repos, "owed_threads": owed}
+            "warm_paths": paths, "active_repos": entity_repos(conn, eid), "owed_threads": owed,
+            "github_signals": github_signals(conn, eid, me)}
+
+
+# --- repo collaborators ---------------------------------------------------------------------
+
+_RELATIONSHIPS = ("warm_friend", "awaiting", "new_builder", "blocked")
+
+
+def _norm_scope(scope: str) -> str:
+    s = re.sub(r"^(?:https?://)?(?:www\.)?github\.com/", "", str(scope or "").strip().lower())
+    s = s.strip("/").removesuffix(".git")
+    if not s:
+        raise ValueError("scope must not be empty")
+    return s
+
+
+def _repo_in_scope(repo: str, scope: str) -> bool:
+    """``owner/repo`` matches exactly; anything else is a substring of ``owner/repo``."""
+    return bool(repo) and (repo.lower() == scope if "/" in scope else scope in repo.lower())
+
+
+def _scope_matches(conn: sqlite3.Connection, scope: str, like: str) -> tuple[
+        dict[int, dict[str, str]], dict[int, set[str]], dict[int, list[str]]]:
+    """Entity id -> matched repos, edge kinds and open owed threads, from every repo-bearing table."""
+    repos: dict[int, dict[str, str]] = {}
+    kinds: dict[int, set[str]] = {}
+    owed: dict[int, list[str]] = {}
+
+    def hit(eid: int, repo: str, kind: str = "") -> None:
+        repos.setdefault(eid, {}).setdefault(repo.lower(), repo)
+        if kind:
+            kinds.setdefault(eid, set()).add(kind)
+
+    for r in conn.execute("SELECT src_id, dst_id, kind, evidence_url FROM graph_edges"
+                          " WHERE evidence_url LIKE ? ESCAPE '\\'", (like,)):
+        repo = repo_from_url(r["evidence_url"])
+        if _repo_in_scope(repo, scope):
+            hit(r["src_id"], repo, r["kind"])
+            hit(r["dst_id"], repo, r["kind"])
+    entities = conn.execute("SELECT id, name, url FROM entities WHERE kind='repo'"
+                            " AND (name LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\')", (like, like)).fetchall()
+    for e in entities:
+        repo = repo_from_url(e["url"]) or _repo_slug(e["name"])
+        if not _repo_in_scope(repo, scope):
+            continue
+        for r in conn.execute("SELECT src_id, dst_id, kind FROM graph_edges WHERE src_id=? OR dst_id=?",
+                              (e["id"], e["id"])):
+            hit(r["dst_id"] if r["src_id"] == e["id"] else r["src_id"], repo, r["kind"])
+    for r in conn.execute("SELECT entity_id, summary, url FROM touches WHERE channel='github'"
+                          " AND (summary LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\')", (like, like)):
+        repo = repo_from_url(r["url"]) or _repo_slug(r["summary"])
+        if _repo_in_scope(repo, scope):
+            hit(r["entity_id"], repo)
+    for r in conn.execute("SELECT entity_id, who, repo, thread_url, status FROM owed_queue"
+                          " WHERE repo LIKE ? ESCAPE '\\' ORDER BY created_at DESC, id DESC", (like,)):
+        if not _repo_in_scope(r["repo"], scope):
+            continue
+        eid = r["entity_id"] or find_entity(conn, "github", r["who"])
+        if eid is not None:
+            hit(eid, r["repo"])
+            if r["status"] == "open":
+                owed.setdefault(eid, []).append(r["thread_url"])
+    return repos, kinds, owed
+
+
+def _collaborator(conn: sqlite3.Connection, entity_id: int, name: str, owner_id: int | None) -> dict[str, Any]:
+    recip = check_reciprocity(conn, entity_id)
+    signals = github_signals(conn, entity_id, owner_id)
+    handles = _github_handles(conn, entity_id)
+    pulse_row = None
+    for handle in handles:
+        pulse_row = conn.execute("SELECT label, score FROM dev_pulse WHERE handle=?", (handle,)).fetchone()
+        if pulse_row:
+            break
+    touched = {r[0]: (r[1], r[2]) for r in conn.execute(
+        "SELECT direction, COUNT(*), MAX(occurred_at) FROM touches WHERE entity_id=? GROUP BY direction",
+        (entity_id,))}
+    state = recip["state"]
+    if state in ("DO_NOT_CONTACT", "COOLDOWN_30D"):
+        relationship = "blocked"
+    elif state == "AWAITING_RECIP":
+        relationship = "awaiting"
+    elif signals["counts"] or state in ("PUBLIC_RECIP", "WARM_BRIDGE"):
+        relationship = "warm_friend"
+    else:
+        relationship = "new_builder"
+    return {
+        "handle": handles[0] if handles else name, "name": name, "entity_id": entity_id,
+        "relationship": relationship, "state": state, "can_dm": recip["can_dm"],
+        "cooldown_until": recip["cooldown_until"], "reason": recip["reason"],
+        "github_signals": signals,
+        "touches": {"out": touched.get("out", (0, None))[0], "in": touched.get("in", (0, None))[0],
+                    "last_out_at": touched.get("out", (0, None))[1]},
+        "pulse": {"label": pulse_row["label"], "score": pulse_row["score"]} if pulse_row else None,
+        "flags": ["DO_NOT_CONTACT"] if state == "DO_NOT_CONTACT" else [],
+    }
+
+
+def _collaborator_rank(c: dict[str, Any]) -> tuple[float, float, int, str]:
+    kinds = c["github_signals"]["counts"]
+    pulse_label = (c["pulse"] or {}).get("label")
+    points = (3 * len(kinds) + 2 * bool({"merged_by", "reviewed_by"} & kinds.keys())
+              + {"hot": 2, "active": 1}.get(pulse_label, 0)
+              + bool(c["touches"]["out"] or c["touches"]["in"]) + bool(c["owed_threads"]))
+    return (-points, -float((c["pulse"] or {}).get("score") or 0), -len(c["repos"]), c["handle"].lower())
+
+
+def repo_collaborators(conn: sqlite3.Connection, scope: str, limit: int = 20) -> dict[str, Any]:
+    """Who to work with around a repo, owner or name fragment such as ``hermes``. Read-only.
+
+    Order is warm friends, people awaiting a reply, new builders, then blocked. A third of ``limit``
+    is kept for new builders so warm friends cannot crowd them out. DO_NOT_CONTACT people are flagged
+    and always listed, even past ``limit``.
+    """
+    scope = _norm_scope(scope)
+    limit = max(1, int(limit))
+    like = "%" + scope.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    repos, kinds, owed = _scope_matches(conn, scope, like)
+    owner_id = owner_entity(conn)
+    people = []
+    for eid in sorted(repos):
+        row = conn.execute("SELECT name FROM entities WHERE id=? AND kind IN ('person', 'creator')", (eid,)).fetchone()
+        if row is None or eid == owner_id:
+            continue
+        person = _collaborator(conn, eid, row["name"], owner_id)
+        person["repos"] = sorted(repos[eid].values(), key=str.lower)[:5]
+        person["edge_kinds"] = sorted(kinds.get(eid, ()))
+        person["owed_threads"] = owed.get(eid, [])[:5]
+        people.append(person)
+
+    groups: dict[str, list[dict[str, Any]]] = {name: [] for name in _RELATIONSHIPS}
+    for person in sorted(people, key=_collaborator_rank):
+        groups[person["relationship"]].append(person)
+    ordered = [p for name in _RELATIONSHIPS for p in groups[name]]
+    reserved = groups["new_builder"][:limit // 3]
+    picked = {p["entity_id"] for p in reserved}
+    for person in ordered:
+        if len(picked) >= limit:
+            break
+        picked.add(person["entity_id"])
+    shown = [p for p in ordered if p["entity_id"] in picked or p["flags"]]
+    return {
+        "scope": scope,
+        "repo_context": _repo_context(conn, scope, like),
+        "total_matched": len(people),
+        "relationship_counts": {name: len(group) for name, group in groups.items()},
+        "collaborators": shown,
+    }
+
+
+def _repo_context(conn: sqlite3.Connection, scope: str, like: str) -> dict[str, Any]:
+    books: dict[str, str] = {}
+    for r in conn.execute("SELECT repo FROM repo_playbooks WHERE repo LIKE ? ESCAPE '\\' ORDER BY repo", (like,)):
+        if _repo_in_scope(r["repo"], scope):
+            books.setdefault(r["repo"].lower(), r["repo"])
+    intel: list[dict[str, Any]] = []
+    for r in conn.execute("SELECT repo, stars, language, topics_json FROM repo_intel"
+                          " WHERE repo LIKE ? ESCAPE '\\' ORDER BY stars DESC, repo", (like,)):
+        if len(intel) >= 10:
+            break
+        if not _repo_in_scope(r["repo"], scope):
+            continue
+        try:
+            topics = json.loads(r["topics_json"] or "[]")
+        except ValueError:
+            topics = []
+        intel.append({"repo": r["repo"], "stars": r["stars"], "language": r["language"], "topics": topics,
+                      "policy_block": policy.check_repo_policy(conn, r["repo"])["kind"]})
+    return {"playbooks": [playbooks.get_playbook(conn, repo) for repo in list(books.values())[:10]],
+            "repo_intel": intel}
 
 
 # --- scoped project pauses & policy checks --------------------------------------------------

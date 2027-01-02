@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-from . import config, graph
+from . import config, graph, playbooks
 from .db import utcnow
 from .policy import (
     _AUDITED_OPEN_TIERS,
@@ -430,6 +430,8 @@ def sync_from_z0id(
                 return
             cur_state = existing_t["state"]
             cur_ts = graph.norm_iso_ts(existing_t["state_changed_at"]) or existing_t["state_changed_at"]
+            # A reply clears a hold when it follows the outreach, not the sync that recorded the hold.
+            hold_ts = graph.awaiting_since(conn, eid, cur_ts, before=now) if cur_state == "AWAITING_RECIP" else cur_ts
             cur_cd = graph.norm_iso_ts(existing_t["cooldown_until"]) or (existing_t["cooldown_until"] or "")
             new_cd = graph.norm_iso_ts(cooldown) or (cooldown or "")
             merged_cd = max((c for c in (cur_cd, new_cd) if c), default=None)
@@ -448,7 +450,7 @@ def sync_from_z0id(
                 and clear_awaiting_if_newer
                 and mapped_state in ("WARM_BRIDGE", "PUBLIC_RECIP")
                 and explicit_ts
-                and explicit_ts >= cur_ts
+                and explicit_ts >= hold_ts
             ):
                 final_state = "COOLDOWN_30D" if active_merged_cd else mapped_state
             elif (
@@ -658,6 +660,36 @@ def sync_from_z0id(
                         "DELETE FROM graph_edges WHERE src_id=? AND dst_id=? AND kind=?",
                         (owner_id, eid, warm_edge_kind),
                     )
+
+        def _anchor_awaiting_timers() -> None:
+            """Move AWAITING_RECIP stamps back to the real outbound touch; never forward."""
+            held = conn.execute(
+                "SELECT entity_id, state_changed_at FROM targets WHERE state='AWAITING_RECIP'"
+            ).fetchall()
+            for row in held:
+                since = graph.awaiting_since(conn, row["entity_id"], row["state_changed_at"], before=now)
+                if since != row["state_changed_at"]:
+                    conn.execute(
+                        "UPDATE targets SET state_changed_at=? WHERE entity_id=?", (since, row["entity_id"])
+                    )
+
+        def _hydrate_dev_pulse() -> None:
+            """Fill pulse repos and summaries once every touch and edge of this sync is written."""
+            for row in conn.execute("SELECT handle, summary FROM dev_pulse").fetchall():
+                eid = graph.find_entity(conn, "github", row["handle"])
+                if eid is None:
+                    continue
+                repos = graph.entity_repos(conn, eid, include_pulse=False)
+                if repos:
+                    conn.execute(
+                        "UPDATE dev_pulse SET active_repos_json=? WHERE handle=?", (json.dumps(repos), row["handle"])
+                    )
+                # Only replace empty or previously derived text, never a summary someone else computed.
+                if not row["summary"] or row["summary"].startswith("GitHub: "):
+                    text, _ = sanitize_public_text(
+                        graph.github_activity_summary(conn, eid, repos), max_len=graph.SUMMARY_MAX
+                    )
+                    conn.execute("UPDATE dev_pulse SET summary=? WHERE handle=?", (text, row["handle"]))
 
         def _reconcile_dm_targets() -> None:
             """Compute DM-derived target states once across all channels (order-independent)."""
@@ -1276,7 +1308,16 @@ def sync_from_z0id(
                     cooldown = graph.norm_iso_ts(raw_cd) or None
                     if raw_cd and cooldown is None:
                         counters["redacted_fields"] += 1
-                    _apply_target_state(eid, mapped_state, str(row["notes"] or ""), cooldown=cooldown)
+                    outreach_ts = (
+                        graph.latest_outbound_ts(conn, eid, before=now) if mapped_state == "AWAITING_RECIP" else ""
+                    )
+                    _apply_target_state(
+                        eid,
+                        mapped_state,
+                        str(row["notes"] or ""),
+                        cooldown=cooldown,
+                        state_changed_at=outreach_ts or None,
+                    )
                     counters["targets_synced"] += 1
 
             # Authoritative owner resolution: env var wins, else ledger tier=owner, else clear stale cache
@@ -1382,7 +1423,8 @@ def sync_from_z0id(
                     )
                     counters["repo_intel_synced"] += 1
 
-            # 7. Repo playbooks
+            # 7. Repo playbooks (keys are lowercase; fold rows that older syncs wrote in mixed case)
+            playbooks.normalize_repo_case(conn)
             if "repo_playbooks" in src_tables:
                 pb_cols = _cols(src, "repo_playbooks")
                 max_col = (
@@ -1413,6 +1455,11 @@ def sync_from_z0id(
                         arch_clean, _ = sanitize_public_text(str(d["archetype"]), max_len=80)
                         sections.append({"archetype": arch_clean})
                     max_open = d.get(max_col) if max_col != "NULL" else None
+                    repo_key = repo_clean.lower()
+                    prior = conn.execute("SELECT bans_json FROM repo_playbooks WHERE repo=?", (repo_key,)).fetchone()
+                    if prior is not None:
+                        # A learned AI ban must survive a re-sync that does not know about it.
+                        bans = playbooks.policy_bans(prior["bans_json"]) + bans
                     conn.execute(
                         "INSERT INTO repo_playbooks"
                         "(repo, max_open_prs, default_branch, rules_json, bans_json, "
@@ -1423,7 +1470,7 @@ def sync_from_z0id(
                         "rules_json=excluded.rules_json, bans_json=excluded.bans_json, "
                         "sections_json=excluded.sections_json, updated_at=excluded.updated_at",
                         (
-                            repo_clean,
+                            repo_key,
                             int(max_open) if max_open is not None else None,
                             json.dumps(list(dict.fromkeys(rules))),
                             json.dumps(list(dict.fromkeys(bans))),
@@ -1509,8 +1556,8 @@ def sync_from_z0id(
                         counters["redacted_fields"] += 1
                     conn.execute(
                         "INSERT INTO dev_pulse"
-                        "(handle, label, score, active_repos_json, recent_commits, summary, computed_at) "
-                        "VALUES (?, ?, ?, '[]', ?, '', ?) "
+                        "(handle, label, score, recent_commits, computed_at) "
+                        "VALUES (?, ?, ?, ?, ?) "
                         "ON CONFLICT(handle) DO UPDATE SET label=excluded.label, score=excluded.score, "
                         "recent_commits=excluded.recent_commits, computed_at=excluded.computed_at",
                         (
@@ -2074,6 +2121,8 @@ def sync_from_z0id(
 
             # Reconcile DM-derived target states once across all channels (100% order-independent)
             _reconcile_dm_targets()
+            _anchor_awaiting_timers()
+            _hydrate_dev_pulse()
 
             # Refresh aliases in bulk for FTS search
             conn.execute(

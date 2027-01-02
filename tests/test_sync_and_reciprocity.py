@@ -518,7 +518,11 @@ def test_sync_fixes_all_five_bugs_with_negative_controls_and_idempotency(tmp_pat
             pol = graph.check_contact_policy(conn, graph.find_entity(conn, plat, h))
             assert pol["allowed"] is False
             assert pol["can_dm"] is False
-            assert pol["blocked_by"] == "AWAITING_RECIP"
+            # The hold dates from the real outreach (a PR 20d ago), so its 14d wait has become a cooldown.
+            assert pol["blocked_by"] == "COOLDOWN_30D"
+        stored = conn.execute("SELECT state, state_changed_at FROM targets WHERE entity_id=?", (bob_gh,)).fetchone()
+        pr_ts = conn.execute("SELECT occurred_at FROM touches WHERE entity_id=? AND kind='pr'", (bob_gh,)).fetchone()
+        assert (stored["state"], stored["state_changed_at"]) == ("AWAITING_RECIP", pr_ts["occurred_at"])
 
         # Bug 5: 0-DM 1st-degree LinkedIn contact synced with bio + searchable + separate from FB
         frank_li = graph.find_entity(conn, "linkedin", "frank-fin")

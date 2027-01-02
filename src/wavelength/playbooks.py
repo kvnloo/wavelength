@@ -8,6 +8,7 @@ import sqlite3
 from typing import Any
 
 from .db import utcnow
+from .policy import check_license_rider, policy_tier_block
 
 _CAP = re.compile(
     r"(?:no more than|at most|maximum(?: of)?|max(?:imum)?|limit(?:ed)? to|up to)\s+(\d+)\s+"
@@ -19,6 +20,15 @@ _RULE = re.compile(r"\b(must|should|required|please|always|make sure|ensure)\b",
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
 _REVIEWER = re.compile(r"@([A-Za-z0-9][A-Za-z0-9-]{0,38})")
 _SKIP_SECTIONS = {"description", "summary", "what", "why", "changes"}
+_CONTRIBUTING_PATHS = ("CONTRIBUTING.md", ".github/CONTRIBUTING.md", "docs/CONTRIBUTING.md")
+_AI_POLICY_PATHS = ("AI_POLICY.md", "docs/dev/AI_Policy.md")
+_AGENT_DOC_PATHS = ("AGENTS.md", "CLAUDE.md")
+# Agent docs are mostly code style; only lines about AI or contributions belong in a playbook.
+_AGENT_DOC_LINE = re.compile(
+    r"\b(?:AI|LLMs?|agents?|copilot|claude|chatgpt|generative|pull[- ]requests?|PRs?|contribut\w*|"
+    r"disclos\w*|co-authored-by)\b", re.I)
+# Stored as ban entries; ``policy.check_repo_policy`` reads these as structured blocks.
+POLICY_BANS = ("AI_BAN", "LICENSE_RIDER")
 
 
 def _clean(line: str) -> str:
@@ -70,10 +80,56 @@ def store_playbook(conn: sqlite3.Connection, repo: str, max_open_prs: int | None
             (repo.lower(), max_open_prs, default_branch or "main", json.dumps(rules or []),
              json.dumps(bans or []), json.dumps(reviewers or []), json.dumps(sections or []),
              source_url, utcnow()))
+        normalize_repo_case(conn, repo)
+
+
+def policy_bans(bans_json: str | None) -> list[str]:
+    """The structured block markers inside a stored ``bans_json``."""
+    try:
+        bans = json.loads(bans_json or "[]")
+    except ValueError:
+        return []
+    return [b for b in bans if b in POLICY_BANS] if isinstance(bans, list) else []
+
+
+def normalize_repo_case(conn: sqlite3.Connection, repo: str | None = None) -> int:
+    """Lowercase ``repo_playbooks`` keys, merging case variants. The caller owns the transaction.
+
+    The newest row wins; fields it leaves empty come from older rows, and block markers are kept.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for row in conn.execute("SELECT * FROM repo_playbooks").fetchall():
+        groups.setdefault(row["repo"].lower(), []).append(dict(row))
+    if repo is not None:
+        groups = {k: v for k, v in groups.items() if k == repo.lower()}
+    changed = 0
+    for key, rows in groups.items():
+        if len(rows) == 1 and rows[0]["repo"] == key:
+            continue
+        rows.sort(key=lambda r: (r["updated_at"], r["repo"] == key), reverse=True)
+        merged = dict(rows[0], repo=key)
+        for older in rows[1:]:
+            for col, value in older.items():
+                if merged[col] in (None, "", "[]"):
+                    merged[col] = value
+        markers = [b for r in rows for b in policy_bans(r["bans_json"])]
+        if markers:
+            merged["bans_json"] = json.dumps(list(dict.fromkeys([*markers, *json.loads(merged["bans_json"])])))
+        conn.executemany("DELETE FROM repo_playbooks WHERE repo=?", [(r["repo"],) for r in rows])
+        conn.execute(f"INSERT INTO repo_playbooks({', '.join(merged)}) VALUES ({', '.join('?' * len(merged))})",
+                     list(merged.values()))
+        changed += 1
+    return changed
+
+
+def _playbook_row(conn: sqlite3.Connection, repo: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM repo_playbooks WHERE LOWER(repo)=LOWER(?)"
+        " ORDER BY updated_at DESC, repo=LOWER(repo) DESC LIMIT 1", (repo.strip(),)).fetchone()
 
 
 def get_playbook(conn: sqlite3.Connection, repo: str) -> dict[str, Any]:
-    row = conn.execute("SELECT * FROM repo_playbooks WHERE repo=?", (repo.lower(),)).fetchone()
+    row = _playbook_row(conn, repo)
     if row is None:
         return {"found": False, "repo": repo, "max_open_prs": None, "default_branch": "main",
                 "rules": [], "bans": [], "reviewers": [], "updated_at": ""}
@@ -84,23 +140,39 @@ def get_playbook(conn: sqlite3.Connection, repo: str) -> dict[str, Any]:
 
 
 def learn_playbook(conn: sqlite3.Connection, client: Any, repo: str) -> dict[str, Any]:
-    """Fetch CONTRIBUTING.md and the PR template from GitHub and store the parsed playbook."""
+    """Fetch CONTRIBUTING, AI-policy, agent docs and the PR template, then store the parsed playbook."""
     info = client.get_json(f"/repos/{repo}") or {}
-    contributing, template, source = "", "", ""
-    for path in ("CONTRIBUTING.md", ".github/CONTRIBUTING.md", "docs/CONTRIBUTING.md"):
-        contributing = client.get_text(f"/repos/{repo}/contents/{path}")
-        if contributing:
-            source = f"https://github.com/{repo}/blob/{info.get('default_branch', 'main')}/{path}"
-            break
-    for path in (".github/PULL_REQUEST_TEMPLATE.md", "PULL_REQUEST_TEMPLATE.md",
-                 "docs/PULL_REQUEST_TEMPLATE.md"):
-        template = client.get_text(f"/repos/{repo}/contents/{path}")
-        if template:
-            break
-    parsed = parse_contributing(contributing)
-    store_playbook(conn, repo, parsed["max_open_prs"], info.get("default_branch", "main"),
-                   parsed["rules"], parsed["bans"], parsed["reviewers"],
-                   parse_pr_template(template), source)
+    branch = info.get("default_branch", "main")
+
+    def fetch(path: str) -> str:
+        return client.get_text(f"/repos/{repo}/contents/{path}")
+
+    def first(paths: tuple[str, ...]) -> tuple[str, str]:
+        return next(((path, text) for path in paths if (text := fetch(path))), ("", ""))
+
+    contributing_path, contributing = first(_CONTRIBUTING_PATHS)
+    _, template = first((".github/PULL_REQUEST_TEMPLATE.md", "PULL_REQUEST_TEMPLATE.md",
+                         "docs/PULL_REQUEST_TEMPLATE.md"))
+    ai_docs = [(path, text) for path in _AI_POLICY_PATHS if (text := fetch(path))]
+    agent_docs = [(path, text) for path in _AGENT_DOC_PATHS if (text := fetch(path))]
+
+    # AI policy first: it is the most specific, and rules and bans are capped.
+    base = parse_contributing(contributing)
+    parsed = [parse_contributing(text) for _, text in ai_docs] + [base]
+    parsed += [parse_contributing("\n".join(x for x in text.splitlines() if _AGENT_DOC_LINE.search(x)))
+               for _, text in agent_docs]
+    # Only the AI and agent docs are classified. CONTRIBUTING files that restrict some models, or
+    # welcome AI pull requests, read as outright bans to the classifier.
+    blocks = [check_license_rider(text) for _, text in ai_docs + agent_docs]
+    markers = [b["kind"] for b in blocks if b["blocked"]]
+
+    rules = list(dict.fromkeys(r for p in parsed for r in p["rules"]))[:25]
+    bans = list(dict.fromkeys([*markers, *(b for p in parsed for b in p["bans"])]))[:15]
+    cap = next((p["max_open_prs"] for p in [base, *parsed] if p["max_open_prs"] is not None), None)
+    source_path = contributing_path or next((path for path, _ in ai_docs + agent_docs), "")
+    source = f"https://github.com/{repo}/blob/{branch}/{source_path}" if source_path else ""
+    # Reviewers come from CONTRIBUTING only: "@path" in agent docs is a file import, not a person.
+    store_playbook(conn, repo, cap, branch, rules, bans, base["reviewers"], parse_pr_template(template), source)
     return get_playbook(conn, repo)
 
 
@@ -109,7 +181,7 @@ def preflight_pr(conn: sqlite3.Connection, repo: str, title: str, body: str,
     """Check a draft PR against the stored playbook before you open it."""
     problems: list[str] = []
     warnings: list[str] = []
-    row = conn.execute("SELECT * FROM repo_playbooks WHERE repo=?", (repo.lower(),)).fetchone()
+    row = _playbook_row(conn, repo)
     if not title.strip():
         problems.append("PR title is empty")
     if row is None:
@@ -117,13 +189,17 @@ def preflight_pr(conn: sqlite3.Connection, repo: str, title: str, body: str,
         return {"ok": not problems, "problems": problems, "warnings": warnings}
     haystack = f"{title}\n{body}".lower()
     for ban in json.loads(row["bans_json"]):
-        if ban.lower() in haystack:
+        if ban in POLICY_BANS and policy_tier_block(ban):
+            problems.append(f"repo policy blocks this contribution: {ban}")
+        elif ban.lower() in haystack:
             problems.append(f"repo bans: {ban}")
     cap = row["max_open_prs"]
     if cap is not None and open_prs is not None and open_prs >= cap:
         problems.append(f"open PR cap reached ({open_prs}/{cap})")
     body_low = body.lower()
     for section in json.loads(row["sections_json"]):
+        if not isinstance(section, str):
+            continue  # synced rows store metadata objects such as {"archetype": ...} here
         if section.lower() not in _SKIP_SECTIONS and section.lower() not in body_low:
             problems.append(f"missing required section: {section}")
     if cap is not None and open_prs is None:
