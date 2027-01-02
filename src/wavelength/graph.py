@@ -233,12 +233,10 @@ def merge_entities(conn: sqlite3.Connection, keep: int, drop: int, *, commit: bo
                 "url=COALESCE(NULLIF(url, ''), ?) WHERE id=?",
                 (drop_ent["bio"] or "", drop_ent["url"] or "", keep),
             )
-        # A hold stored without a boundary gets one from its own history, before the other's arrives.
-        for eid in (keep, drop):
-            held = conn.execute(
-                "SELECT state_changed_at FROM targets WHERE entity_id=? AND state='AWAITING_RECIP'", (eid,)).fetchone()
-            if held and not _meta(conn, f"{_HOLD_FLOOR}{eid}"):
-                set_hold_floor(conn, eid, awaiting_since(conn, eid, held[0]))
+        # Each hold's effective start, read from its own history before the other's arrives.
+        starts = [awaiting_since(conn, r[0], r[1]) for r in conn.execute(
+            "SELECT entity_id, state_changed_at FROM targets"
+            " WHERE entity_id IN (?, ?) AND state='AWAITING_RECIP'", (keep, drop)).fetchall()]
         conn.execute("UPDATE OR IGNORE identities SET entity_id=? WHERE entity_id=?", (keep, drop))
         conn.execute("DELETE FROM identities WHERE entity_id=?", (drop,))
         conn.execute("UPDATE OR IGNORE graph_edges SET src_id=? WHERE src_id=?", (keep, drop))
@@ -268,10 +266,10 @@ def merge_entities(conn: sqlite3.Connection, keep: int, drop: int, *, commit: bo
             " WHEN 'DO_NOT_CONTACT' THEN 0 WHEN 'AWAITING_RECIP' THEN 1 WHEN 'COOLDOWN_30D' THEN 2"
             " WHEN 'WARM_BRIDGE' THEN 3 WHEN 'PUBLIC_RECIP' THEN 4"
             " WHEN 'VALUE_SHIPPED' THEN 5 WHEN 'UNTOUCHED' THEN 6 ELSE 7 END, state DESC,"
-            " cooldown_until DESC, state_changed_at DESC,"
+            " CASE WHEN cooldown_until > ? THEN cooldown_until END DESC, state_changed_at DESC,"
             " CASE WHEN trim(note) = '' THEN 1 ELSE 0 END, note ASC,"
             " CASE WHEN entity_id = ? THEN 0 ELSE 1 END LIMIT 1",
-            (keep, drop, keep)).fetchone()
+            (keep, drop, utcnow(), keep)).fetchone()
         if target and target["entity_id"] == drop:
             conn.execute("DELETE FROM targets WHERE entity_id=?", (keep,))
             conn.execute("UPDATE targets SET entity_id=? WHERE entity_id=?", (keep, drop))
@@ -298,10 +296,15 @@ def merge_entities(conn: sqlite3.Connection, keep: int, drop: int, *, commit: bo
                 (keep, tag, reason, paused_at),
             )
         conn.execute("UPDATE sync_map SET entity_id=? WHERE entity_id=?", (keep, drop))
-        # The later boundary and the later spent hold are the stricter ones.
-        for prefix in (_HOLD_FLOOR, _HOLD_SPENT):
+        # The later boundary, the later spent hold and a declared source flag are the stricter ones.
+        for prefix in (_HOLD_FLOOR, _HOLD_SPENT, _SOURCE_HOLD):
             _raise_meta(conn, f"{prefix}{keep}", _meta(conn, f"{prefix}{drop}"))
             conn.execute("DELETE FROM schema_meta WHERE key=?", (f"{prefix}{drop}",))
+        # A surviving hold runs from the latest start, whichever row won and whatever the cooldown.
+        if starts and conn.execute(
+                "UPDATE targets SET state_changed_at=? WHERE entity_id=? AND state='AWAITING_RECIP'",
+                (max(starts), keep)).rowcount:
+            set_hold_floor(conn, keep, max(starts))
         conn.execute("DELETE FROM entities WHERE id=?", (drop,))
         _refresh_aliases(conn, keep)
 
@@ -683,10 +686,12 @@ def summarize_touches(
 
 
 # Per-entity hold bookkeeping in ``schema_meta``:
-#   hold_floor  start of the declared hold; outreach older than this can never date it
-#   hold_spent  start of the last hold that ended, so a stale source flag cannot revive it
+#   hold_floor   start of the declared hold; outreach older than this can never date it
+#   hold_spent   outreach up to here belongs to an ended hold and cannot revive a source flag
+#   source_hold  the awaiting flag the last sync saw ("1" or "0"), whatever readers stored meanwhile
 _HOLD_FLOOR = "hold_floor:"
 _HOLD_SPENT = "hold_spent:"
+_SOURCE_HOLD = "source_hold:"
 
 
 def _meta(conn: sqlite3.Connection, key: str) -> str:
@@ -708,18 +713,35 @@ def set_hold_floor(conn: sqlite3.Connection, entity_id: int, since: str) -> None
     _set_meta(conn, f"{_HOLD_FLOOR}{entity_id}", norm_iso_ts(since))
 
 
-def spend_hold(conn: sqlite3.Connection, entity_id: int, since: str) -> None:
-    """Record that the hold which started at ``since`` has ended. The caller owns the transaction."""
-    _raise_meta(conn, f"{_HOLD_SPENT}{entity_id}", norm_iso_ts(since))
+def spend_hold(conn: sqlite3.Connection, entity_id: int, through: str) -> None:
+    """Record that a hold ended, covering outreach up to ``through``. The caller owns the transaction."""
+    _raise_meta(conn, f"{_HOLD_SPENT}{entity_id}", norm_iso_ts(through))
 
 
 def spent_hold(conn: sqlite3.Connection, entity_id: int) -> str:
     return _meta(conn, f"{_HOLD_SPENT}{entity_id}")
 
 
-def forget_spent_hold(conn: sqlite3.Connection, entity_id: int) -> None:
-    """The source withdrew its flag, so the next one is a new declaration."""
-    conn.execute("DELETE FROM schema_meta WHERE key=?", (f"{_HOLD_SPENT}{entity_id}",))
+def source_hold(conn: sqlite3.Connection, entity_id: int) -> str:
+    return _meta(conn, f"{_SOURCE_HOLD}{entity_id}")
+
+
+def set_source_hold(conn: sqlite3.Connection, entity_id: int, awaiting: bool) -> None:
+    _set_meta(conn, f"{_SOURCE_HOLD}{entity_id}", "1" if awaiting else "0")
+
+
+def hold_expiry(since: str) -> str:
+    """When a hold that started at ``since`` runs out without a reply."""
+    started = _parse_utc(since)
+    if started is None:
+        return since
+    return (started + timedelta(days=AWAITING_TIMEOUT_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def renewing_outreach(conn: sqlite3.Connection, entity_id: int, after: str, *, now_iso: str | None = None) -> str:
+    """Outreach newer than ``after`` that can still be answered, else ``""``. History alone renews nothing."""
+    latest = latest_outbound_ts(conn, entity_id)
+    return latest if latest > after and reply_window_open(latest, now_iso=now_iso) else ""
 
 
 def reply_window_open(ts: str, *, now_iso: str | None = None) -> bool:
@@ -851,7 +873,7 @@ def check_reciprocity(conn: sqlite3.Connection, entity_id: int, persist: bool = 
             cooldown = max(auto, cooldown or auto)  # never drop a longer merged cooldown
             if persist:
                 with conn:
-                    spend_hold(conn, entity_id, since)
+                    spend_hold(conn, entity_id, hold_expiry(since))
                     conn.execute(
                         "UPDATE targets SET state=?, state_changed_at=?, cooldown_until=?, note=? WHERE entity_id=?",
                         (state, utcnow(), cooldown, "no reply; auto cooldown", entity_id))

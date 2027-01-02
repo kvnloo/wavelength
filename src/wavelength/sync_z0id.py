@@ -22,6 +22,8 @@ from .policy import (
     sanitize_public_text,
 )
 
+# repo_intel columns that carry a policy audit, as opposed to metadata such as stars.
+_AUDIT_COLS = {"policy_tier", "ai_policy", "policy_note"}
 PRIVATE_PLATFORMS = {"email", "phone", "sms", "imessage", "whatsapp", "signal", "telegram_phone"}
 URL_PLATFORMS = {"website", "url", "homepage", "blog"}
 SAFE_URL_RE = re.compile(r"^https?://", re.I)
@@ -725,20 +727,33 @@ def sync_from_z0id(
                     )
 
         def _apply_source_holds() -> None:
-            """Apply ledger awaiting flags once the touches are in, unless the flag is a spent hold."""
+            """Apply ledger awaiting flags once the touches are in.
+
+            A flag that went from 0 to 1 is a new declaration and holds from now. A flag that stayed up
+            cannot revive a spent hold without outreach that renews it.
+            """
             for eid, base_state, note, cooldown in deferred_holds:
+                redeclared = graph.source_hold(conn, eid) == "0"
                 spent = graph.spent_hold(conn, eid)
-                fresh = not spent or graph.latest_outbound_ts(conn, eid) > spent
-                _apply_target_state(eid, "AWAITING_RECIP" if fresh else base_state, note, cooldown=cooldown)
-            for eid in ledger_eids - source_awaiting_eids:
-                graph.forget_spent_hold(conn, eid)
+                live = redeclared or not spent or graph.renewing_outreach(conn, eid, spent, now_iso=now)
+                _apply_target_state(eid, "AWAITING_RECIP" if live else base_state, note, cooldown=cooldown)
+                if redeclared and conn.execute(
+                    "UPDATE targets SET state='AWAITING_RECIP', state_changed_at=? "
+                    "WHERE entity_id=? AND state IN ('AWAITING_RECIP', 'COOLDOWN_30D')",
+                    (now, eid),
+                ).rowcount:
+                    graph.set_hold_floor(conn, eid, now)
+                    anchored_eids.add(eid)
+            for eid in ledger_eids:
+                graph.set_source_hold(conn, eid, eid in source_awaiting_eids)
 
         def _anchor_awaiting_timers() -> None:
             """Date AWAITING_RECIP holds from the real outreach. Run only once its touches are imported.
 
             A new hold on someone already on file only takes outreach that can still be answered; older
             history belongs to an earlier thread. On a first import the history is the evidence. A running
-            hold moves back to its outreach, and forward only once it has run out and you reached out again.
+            hold moves back to its outreach, and forward only once it has run out and you reached out again
+            after that, recently enough for a reply.
             The result is the hold floor, so later or merged history cannot backdate it.
             """
             held = conn.execute(
@@ -752,10 +767,9 @@ def sync_from_z0id(
                     matched = latest and (not known or graph.reply_window_open(latest, now_iso=now))
                     since = latest if matched else stored
                 else:
-                    latest = graph.latest_outbound_ts(conn, eid)
-                    ran_out = not graph.reply_window_open(stored, now_iso=now)
-                    since = latest if latest and ran_out and latest > stored else graph.awaiting_since(
-                        conn, eid, stored)
+                    renewed = "" if graph.reply_window_open(stored, now_iso=now) else graph.renewing_outreach(
+                        conn, eid, graph.hold_expiry(stored), now_iso=now)
+                    since = renewed or graph.awaiting_since(conn, eid, stored)
                 anchored_eids.add(eid)
                 since = min(since, now)  # a future-dated source touch is not outreach yet
                 graph.set_hold_floor(conn, eid, since)
@@ -818,25 +832,26 @@ def sync_from_z0id(
                     for ch, info in warm_chs:
                         prev = prev_dm_counts.get((eid, ch))
                         cur_recv = int(info.get("recv") or 0)
+                        src_last = max((r["last_at"] for r in pending_dm_rows.get((eid, ch), [])), default="")
                         if prev is not None:
                             if cur_recv > prev[1]:
-                                replied_ts.append(info.get("last_at") or now)
+                                replied_ts.append(src_last)
                         elif cur_recv > 0 and eid not in targets_awaiting_eids:
-                            replied_ts.append(info.get("last_at") or now)
+                            replied_ts.append(src_last)
 
                     has_two_way = any(info.get("status") == "warm" for _, info in warm_chs)
                     best_ch, best_info = max(warm_chs, key=lambda kv: (kv[1].get("last_at") or "", kv[0]))
                     last_d = best_info["last_at"][:10] if best_info.get("last_at") else "unknown"
                     target_state = "WARM_BRIDGE" if has_two_way else "PUBLIC_RECIP"
                     note_label = "two-way DM" if has_two_way else "inbound DM"
-                    ts_use = max(replied_ts) if replied_ts else (best_info.get("last_at") or now)
+                    ts_use = max(replied_ts, default="") or best_info.get("last_at") or now
                     _apply_target_state(
                         eid,
                         target_state,
                         f"{best_ch} {note_label} ({best_info['sent']}/{best_info['recv']}, last {last_d})",
                         state_changed_at=ts_use,
                         allow_upgrade_from_value=True,
-                        clear_awaiting_if_newer=bool(replied_ts),
+                        clear_awaiting_if_newer=any(replied_ts),
                     )
                     counters["targets_synced"] += 1
                 elif blocked_chs:
@@ -1469,6 +1484,9 @@ def sync_from_z0id(
                     else ("ai_policy" if "ai_policy" in ri_cols else "''")
                 )
                 private_col = "private" if "private" in ri_cols else "NULL"
+                audits = bool(ri_cols & _AUDIT_COLS)
+                lang_set = "repo_intel.language" if lang_col == "''" else "excluded.language"
+                desc_set = "repo_intel.description" if desc_col == "''" else "excluded.description"
                 for row in src.execute(
                     f"SELECT repo, stars, {lang_col} AS lang, {desc_col} AS descr, {tier_col} AS policy_tier, "
                     f"{private_col} AS private FROM repo_intel"
@@ -1495,7 +1513,8 @@ def sync_from_z0id(
                         raw_tier_norm = raw_tier_norm[7:].strip()
                     if raw_tier_norm in _AUDITED_OPEN_TIERS:
                         nexus_open_tier_repos.add(rk)
-                    _reset_stale_policy_topics_once(rk)
+                    if audits:
+                        _reset_stale_policy_topics_once(rk)
                     eff_tier = _effective_repo_policy_tier(tier_clean, raw_descr)
                     merged_topics, best_tier = _merge_repo_policy_topics(
                         repo_topics_map.get(rk, []), eff_tier
@@ -1506,8 +1525,8 @@ def sync_from_z0id(
                     conn.execute(
                         "INSERT INTO repo_intel(repo, stars, language, description, topics_json, updated_at) "
                         "VALUES (?, ?, ?, ?, ?, ?) "
-                        "ON CONFLICT(repo) DO UPDATE SET stars=excluded.stars, language=excluded.language, "
-                        "description=excluded.description, "
+                        f"ON CONFLICT(repo) DO UPDATE SET stars=excluded.stars, language={lang_set}, "
+                        f"description={desc_set}, "
                         "topics_json=excluded.topics_json, updated_at=excluded.updated_at",
                         (
                             canonical_repo,
@@ -2286,7 +2305,8 @@ def sync_from_z0id(
                                 pol_norm = pol_c.strip().upper()
                                 if pol_norm.startswith("POLICY:"):
                                     pol_norm = pol_norm[7:].strip()
-                                _reset_stale_policy_topics_once(rk)
+                                if wcols & _AUDIT_COLS:
+                                    _reset_stale_policy_topics_once(rk)
                                 eff_pol = _effective_repo_policy_tier(pol_c, raw_note)
                                 merged_topics, best_tier = _merge_repo_policy_topics(
                                     repo_topics_map.get(rk, []), eff_pol
@@ -2302,7 +2322,9 @@ def sync_from_z0id(
                                     and check_license_rider(note_c)["blocked"]
                                 ):
                                     note_for_desc = ""
-                                if rk in nexus_open_tier_repos and best_tier not in _AUDITED_OPEN_TIERS:
+                                if not wcols & {"policy_note", "description"}:
+                                    desc_update_expr = "repo_intel.description"
+                                elif rk in nexus_open_tier_repos and best_tier not in _AUDITED_OPEN_TIERS:
                                     desc_update_expr = "excluded.description"
                                 elif rk in nexus_desc_repos:
                                     desc_update_expr = (

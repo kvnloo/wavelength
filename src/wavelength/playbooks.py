@@ -30,14 +30,26 @@ _AGENT_DOC_LINE = re.compile(
 # Marks a repo GitHub (or a synced source row) reported as private; its playbook is never exported.
 PRIVATE_REPO_KEY = "private_repo:"
 SOURCE_PRIVATE_KEY = "source_private:"
-# Objects kept in ``sections_json`` next to the required heading strings. ``ban_provenance`` records who
-# put each ban in ``bans_json``: the synced source, or a document read. A ban in neither list predates
-# the record and is never dropped. ``visibility`` is set only when a document read found GitHub reporting
-# the repo as public.
-_PROVENANCE = "ban_provenance"
-# The open-PR cap each owner last reported; ``max_open_prs`` holds the stricter of the two.
-_CAPS = "cap_provenance"
+# Objects kept in ``sections_json`` next to the required heading strings. ``provenance`` holds the bans
+# and open-PR cap of three disjoint owners: ``legacy`` (stored before owners were recorded), ``source``
+# (the synced vault) and ``learned`` (the repo's own documents). A writer replaces only its own bucket,
+# even when another holds the same value. ``bans_json`` and ``max_open_prs`` are the union and the
+# minimum. ``visibility`` is set only when a document read found GitHub reporting the repo as public.
+_PROVENANCE = "provenance"
+_OWNERS = ("legacy", "source", "learned")
 _VISIBILITY = "visibility"
+# CONTRIBUTING is judged sentence by sentence. The AI-ban classifier also fires there on rules about one
+# named model, on "human-only" wording that never mentions AI, and on sentences that welcome AI.
+_GENERIC_AI = re.compile(r"\b(?:AI|A\.I\.|LLMs?|artificial intelligence|generative)(?!\w)", re.I)
+_NAMED_MODEL = re.compile(
+    r"\b(?:claude|chatgpt|gpt[\w.-]*|gemini|copilot|codex|grok|llama|mistral|deepseek|qwen|kimi)\b", re.I)
+_EXAMPLES = re.compile(r"\([^)]*\)|\b(?:such as|e\.g\.|including)\b.*", re.I)
+_BLOCK_BREAK = re.compile(r"\n\s*\n|\n(?=\s*(?:[-*+]|\d+\.)\s)|(?m:^(\s{0,3}#.*)$)")
+_QUOTE_MARK = re.compile(r"^\s{0,3}>[ \t]?", re.M)
+_WELCOME = re.compile(r"\bwelcom\w*", re.I)
+# Match kinds that rest on a negation, so a "welcome" in the same sentence does not explain them away.
+_NEGATED = {"negated_ai_contribution", "direct_no_ai_clause"}
+_SENTENCE_BREAK = re.compile(r"(?<!e\.g\.)(?<!i\.e\.)(?<=[.!?])\s+")
 
 
 def _clean(line: str) -> str:
@@ -104,48 +116,55 @@ def _json_list(raw: str | None) -> list[Any]:
     return parsed if isinstance(parsed, list) else []
 
 
-def split_sections(raw: str | None) -> tuple[list[str], list[dict[str, Any]], dict[str, list[str]], bool]:
-    """``sections_json`` as (required headings, other metadata, ban provenance, publicly visible)."""
-    headings: list[str] = []
-    extra: list[dict[str, Any]] = []
-    owners: dict[str, list[str]] = {"source": [], "learned": []}
-    public = False
-    for item in _json_list(raw):
-        if isinstance(item, str):
-            headings.append(item)
-        elif not isinstance(item, dict):
-            continue
-        elif _PROVENANCE in item:
-            record = item[_PROVENANCE] if isinstance(item[_PROVENANCE], dict) else {}
-            for owner, bans in owners.items():
-                bans += [b for b in record.get(owner) or [] if isinstance(b, str)]
-        elif _VISIBILITY in item:
-            public = item[_VISIBILITY] == "public"
-        else:
-            extra.append(item)
-    return headings, extra, owners, public
-
-
-def _join_sections(headings: list[str], extra: list[dict[str, Any]], owners: dict[str, list[str]],
-                   public: bool) -> str:
-    items: list[Any] = [*dict.fromkeys(headings)]
-    items += [x for i, x in enumerate(extra) if x not in extra[:i]]
-    items.append({_PROVENANCE: {k: list(dict.fromkeys(v)) for k, v in owners.items()}})
-    if public:
-        items.append({_VISIBILITY: "public"})
-    return json.dumps(items)
+def _blanket_sentences(contributing: str) -> list[str]:
+    """The CONTRIBUTING sentences, unwrapped, that ban AI contributions outright."""
+    found = []
+    for block in _BLOCK_BREAK.split(_QUOTE_MARK.sub("", contributing)):
+        for s in _SENTENCE_BREAK.split(" ".join((block or "").split())):
+            if not _GENERIC_AI.search(s) or _NAMED_MODEL.search(_EXAMPLES.sub("", s)):
+                continue
+            hits = set(check_license_rider(s)["matches"])
+            if hits and (hits & _NEGATED or not _WELCOME.search(s)):
+                found.append(s)
+    return found
 
 
 def _stricter(*caps: int | None) -> int | None:
     return min((c for c in caps if c is not None), default=None)
 
 
-def _split_caps(extra: list[dict[str, Any]]) -> tuple[dict[str, int | None], list[dict[str, Any]]]:
-    """Metadata objects as (cap per owner, everything else)."""
-    records = [x[_CAPS] for x in extra if isinstance(x.get(_CAPS), dict)]
-    caps = {owner: _stricter(*(r.get(owner) for r in records if isinstance(r.get(owner), int)))
-            for owner in ("source", "learned")}
-    return caps, [x for x in extra if _CAPS not in x]
+def _combine(*many: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Bucket by bucket union of bans and minimum of caps. ``_combine()`` is the empty record."""
+    return {k: {"bans": list(dict.fromkeys(b for o in many for b in o[k]["bans"])),
+                "cap": _stricter(*(o[k]["cap"] for o in many))} for k in _OWNERS}
+
+
+def split_row(row: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]], dict[str, dict[str, Any]], bool]:
+    """A stored row as (required headings, other metadata, owner buckets, publicly visible).
+
+    Whatever ``bans_json`` or ``max_open_prs`` enforce that no bucket accounts for is ``legacy``.
+    """
+    headings: list[str] = []
+    extra: list[dict[str, Any]] = []
+    owners = _combine()
+    public = False
+    for item in _json_list(row["sections_json"]):
+        if isinstance(item, str):
+            headings.append(item)
+        elif not isinstance(item, dict):
+            continue
+        elif _PROVENANCE in item:
+            owners = {k: item[_PROVENANCE][k] for k in _OWNERS}
+        elif _VISIBILITY in item:
+            public = item[_VISIBILITY] == "public"
+        else:
+            extra.append(item)
+    claimed = {b for o in owners.values() for b in o["bans"]}
+    owners["legacy"]["bans"] += [b for b in _json_list(row["bans_json"]) if isinstance(b, str) and b not in claimed]
+    recorded = _stricter(*(o["cap"] for o in owners.values()))
+    if row["max_open_prs"] is not None and (recorded is None or row["max_open_prs"] < recorded):
+        owners["legacy"]["cap"] = row["max_open_prs"]
+    return headings, extra, owners, public
 
 
 def _ordered_bans(bans: list[str]) -> list[str]:
@@ -153,18 +172,17 @@ def _ordered_bans(bans: list[str]) -> list[str]:
     return sorted(dict.fromkeys(bans), key=lambda b: policy_tier_block(b) is None)
 
 
-def _replace_bans(prior: dict[str, Any] | None, owner: str, fresh: list[str]) -> tuple[list[str], dict[str, list[str]]]:
-    """Swap one owner's bans for ``fresh``. The other owner's bans and unattributed ones stay."""
-    if prior is None:
-        owners: dict[str, list[str]] = {"source": [], "learned": []}
-        before: list[str] = []
-    else:
-        owners = split_sections(prior["sections_json"])[2]
-        before = [b for b in _json_list(prior["bans_json"]) if isinstance(b, str)]
-    claimed = {*owners["source"], *owners["learned"], *fresh}
-    owners[owner] = fresh
-    kept = [b for b in before if b not in claimed]
-    return _ordered_bans([*kept, *owners["source"], *owners["learned"]]), owners
+def _owned_columns(headings: list[str], extra: list[dict[str, Any]], owners: dict[str, dict[str, Any]],
+                   public: bool) -> dict[str, Any]:
+    """The columns derived from the owner buckets."""
+    items: list[Any] = [*dict.fromkeys(headings)]
+    items += [x for i, x in enumerate(extra) if x not in extra[:i]]
+    items.append({_PROVENANCE: owners})
+    if public:
+        items.append({_VISIBILITY: "public"})
+    return {"max_open_prs": _stricter(*(o["cap"] for o in owners.values())),
+            "bans_json": json.dumps(_ordered_bans([b for o in owners.values() for b in o["bans"]])),
+            "sections_json": json.dumps(items)}
 
 
 def _take_rows(conn: sqlite3.Connection, repo: str) -> dict[str, Any] | None:
@@ -188,43 +206,34 @@ def store_playbook(conn: sqlite3.Connection, repo: str, max_open_prs: int | None
     repo = repo.strip()
     with conn:
         prior = _take_rows(conn, repo)
-        merged_bans, owners = _replace_bans(prior, "learned", public_texts(bans or []))
-        caps, extra = _split_caps(split_sections(prior["sections_json"])[1] if prior else [])
-        caps["learned"] = max_open_prs
-        extra.append({_CAPS: caps})
+        _, extra, owners, _ = split_row(prior) if prior else ([], [], _combine(), False)
+        owners["learned"] = {"bans": public_texts(bans or []), "cap": max_open_prs}
         _insert(conn, {
             "repo": canonical_repo(conn, prior["repo"] if prior else repo),
-            "max_open_prs": _stricter(*caps.values()),
             "default_branch": default_branch or "main", "rules_json": json.dumps(public_texts(rules or [])),
-            "bans_json": json.dumps(merged_bans), "reviewers_json": json.dumps(public_texts(reviewers or [])),
-            "sections_json": _join_sections(public_texts(sections or []), extra, owners, public),
-            "source_url": source_url, "updated_at": utcnow()})
+            "reviewers_json": json.dumps(public_texts(reviewers or [])),
+            "source_url": source_url, "updated_at": utcnow(),
+            **_owned_columns(public_texts(sections or []), extra, owners, public)})
 
 
 def store_source_playbook(conn: sqlite3.Connection, repo: str, *, max_open_prs: int | None, rules: list[str],
                           bans: list[str], archetypes: list[str], source_url: str, updated_at: str) -> None:
     """Replace what the synced source owns for ``repo``. The caller owns the transaction.
 
-    Learned bans, required headings, reviewers and the branch are not the source's to remove. The rules
-    now come from the source, not from the public repo, so the row stops being exportable until relearned.
+    Learned and legacy bans and caps, required headings, reviewers and the branch are not the source's to
+    remove. The rules now come from the source, not from the public repo, so the row stops being
+    exportable until relearned.
     """
     prior = _take_rows(conn, repo)
-    merged_bans, owners = _replace_bans(prior, "source", bans)
-    headings, extra = split_sections(prior["sections_json"])[:2] if prior else ([], [])
-    caps = _split_caps(extra)[0]
-    recorded = _stricter(*caps.values()) is not None
-    caps["source"] = max_open_prs
-    max_open_prs = _stricter(*caps.values())
-    if max_open_prs is None and not recorded and prior:
-        max_open_prs = prior["max_open_prs"]  # stored before caps had owners
+    headings, _, owners, _ = split_row(prior) if prior else ([], [], _combine(), False)
+    owners["source"] = {"bans": bans, "cap": max_open_prs}
     _insert(conn, {
-        "repo": repo, "max_open_prs": max_open_prs,
+        "repo": repo,
         "default_branch": prior["default_branch"] if prior else "main",
-        "rules_json": json.dumps(list(dict.fromkeys(rules))), "bans_json": json.dumps(merged_bans),
+        "rules_json": json.dumps(list(dict.fromkeys(rules))),
         "reviewers_json": prior["reviewers_json"] if prior else "[]",
-        "sections_json": _join_sections(headings, [*({"archetype": a} for a in archetypes), {_CAPS: caps}],
-                                        owners, False),
-        "source_url": prior["source_url"] if prior else source_url, "updated_at": updated_at})
+        "source_url": prior["source_url"] if prior else source_url, "updated_at": updated_at,
+        **_owned_columns(headings, [{"archetype": a} for a in archetypes], owners, False)})
 
 
 def canonical_repo(conn: sqlite3.Connection, repo: str) -> str:
@@ -251,17 +260,12 @@ def _merge_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
         for col, value in older.items():
             if merged[col] in (None, "", "[]"):
                 merged[col] = value
-    for col in ("rules_json", "bans_json"):
-        items = [x for r in rows for x in _json_list(r[col]) if isinstance(x, str)]
-        merged[col] = json.dumps(_ordered_bans(items) if col == "bans_json" else list(dict.fromkeys(items)))
-    merged["max_open_prs"] = _stricter(*(r["max_open_prs"] for r in rows))
-    if len(rows) > 1:
-        parts = [split_sections(r["sections_json"]) for r in rows]
-        caps, extra = _split_caps([x for p in parts for x in p[1]])
-        merged["sections_json"] = _join_sections(
-            [h for p in parts for h in p[0]], [*extra, {_CAPS: caps}],
-            {k: [b for p in parts for b in p[2][k]] for k in ("source", "learned")},
-            all(p[3] for p in parts))
+    merged["rules_json"] = json.dumps(list(dict.fromkeys(
+        x for r in rows for x in _json_list(r["rules_json"]) if isinstance(x, str))))
+    parts = [split_row(r) for r in rows]
+    merged.update(_owned_columns(
+        [h for p in parts for h in p[0]], [x for p in parts for x in p[1]],
+        _combine(*(p[2] for p in parts)), all(p[3] for p in parts)))
     return merged
 
 
@@ -334,9 +338,9 @@ def learn_playbook(conn: sqlite3.Connection, client: Any, repo: str) -> dict[str
     parsed = [parse_contributing(text) for _, text in ai_docs] + [base]
     parsed += [parse_contributing("\n".join(x for x in text.splitlines() if _AGENT_DOC_LINE.search(x)))
                for _, text in agent_docs]
-    # Only the AI and agent docs are classified. CONTRIBUTING files that restrict some models, or
-    # welcome AI pull requests, read as outright bans to the classifier.
-    blocks = [check_license_rider(text) for _, text in ai_docs + agent_docs]
+    # AI and agent docs are classified whole, CONTRIBUTING only by its blanket sentences.
+    blocks = [check_license_rider(text)
+              for text in [*(t for _, t in ai_docs + agent_docs), *_blanket_sentences(contributing)]]
     markers = [b["kind"] for b in blocks if b["blocked"]]
 
     rules = list(dict.fromkeys(r for p in parsed for r in p["rules"]))[:25]

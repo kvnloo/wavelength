@@ -36,17 +36,16 @@ def export_commons(conn: sqlite3.Connection) -> dict[str, Any]:
         "SELECT key FROM schema_meta WHERE key LIKE ? OR key LIKE ?",
         (playbooks.PRIVATE_REPO_KEY + "%", playbooks.SOURCE_PRIVATE_KEY + "%"))}
     for r in conn.execute("SELECT * FROM repo_playbooks WHERE source_url != '' ORDER BY repo"):
-        headings, _, owners, public = playbooks.split_sections(r["sections_json"])
+        headings, _, owners, public = playbooks.split_row(dict(r))
         # A URL and no private mark prove nothing: GitHub must have said the repo is public.
         if not public or r["repo"].lower() in private:
             continue
-        # Only what was read from the repo itself: bans and metadata from a synced source stay home.
+        # Only what was read from the repo itself: synced and legacy bans, caps and metadata stay home.
         # Redact again here: rows stored by earlier versions were not sanitized.
-        books.append({"repo": r["repo"], "max_open_prs": r["max_open_prs"],
+        books.append({"repo": r["repo"], "max_open_prs": owners["learned"]["cap"],
                       "default_branch": r["default_branch"],
                       "rules": playbooks.public_texts(json.loads(r["rules_json"])),
-                      "bans": playbooks.public_texts(
-                          [b for b in json.loads(r["bans_json"]) if b in owners["learned"]]),
+                      "bans": playbooks.public_texts(owners["learned"]["bans"]),
                       "sections": playbooks.public_texts(headings),
                       "source_url": r["source_url"]})
     return {"schema": SCHEMA, "version": config.VERSION, "exported_at": utcnow(),

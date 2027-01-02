@@ -493,8 +493,8 @@ def test_p1_1_new_hold_is_not_dated_from_an_earlier_thread(tmp_path, db_path, ne
             verdict = graph.check_contact_policy(conn, _bob(conn))
             assert (verdict["allowed"], verdict["blocked_by"]) == (False, "AWAITING_RECIP")
             stamp = _target_row(conn, _bob(conn))[1]
-            # Dated from the new outreach, or from when the hold was declared. Never from 60 days ago.
-            assert stamp[:10] == _ago(new_touch_days or 0)[:10]
+            # The flag went from 0 to 1, so the hold starts when that was seen. Never from 60 days ago.
+            assert stamp[:10] == _ago(0)[:10]
 
 
 def test_p1_1_outreach_after_a_hold_ran_out_starts_a_new_timer(tmp_path, db_path):
@@ -1015,3 +1015,178 @@ def test_r2_p1_4_each_refresh_replaces_only_its_own_pr_cap(tmp_path, db_path):
         _sql(nexus, "INSERT INTO repo_playbooks VALUES (?, NULL, '[]', '[]', '')", (REPO,))
         sync_z0id.sync_from_z0id(conn, nexus)
         assert cap() is None  # lifted at the source
+
+
+# --- third review round ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("keep_fresh", [True, False])
+def test_r3_p1_1_merge_takes_the_live_hold_over_an_expired_cooldown(tmp_path, db_path, keep_fresh):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(60))
+    _sql(nexus, "UPDATE targets SET cooldown_until=? WHERE person_id=2", (_ago(5),))
+    with db.connect(db_path) as conn:
+        sync_z0id.sync_from_z0id(conn, nexus)
+        old, new = _bob(conn), _person(conn, "bob-alt")
+        graph.record_touch(conn, new, "github", "out", "dm")
+        keep, drop = (new, old) if keep_fresh else (old, new)
+        graph.merge_entities(conn, keep, drop)
+        verdict = graph.check_contact_policy(conn, keep)
+        assert (verdict["allowed"], verdict["blocked_by"]) == (False, "AWAITING_RECIP")
+        assert _target_row(conn, keep)[1][:10] == _ago(0)[:10]
+
+
+def test_r3_p1_1_merge_keeps_the_later_future_cooldown_and_the_later_hold(conn):
+    bob, alt = _person(conn, "bob-builds"), _person(conn, "bob-alt")
+    late = _ago(-20)
+    _hold(conn, bob, "AWAITING_RECIP", _ago(9), late)
+    _hold(conn, alt, "AWAITING_RECIP", _ago(2), _ago(-3))
+    graph.merge_entities(conn, bob, alt)
+    assert _target_row(conn, bob)[1:3] == (_ago(2), late)
+
+
+def test_r3_p1_2_a_reraised_flag_holds_again_after_a_read_only_expiry(tmp_path, db_path):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(60))
+    with db.connect(db_path) as conn:
+        sync_z0id.sync_from_z0id(conn, nexus)
+        assert graph.check_reciprocity(conn, _bob(conn))["state"] != "AWAITING_RECIP"  # elapsed, not stored
+        _sql(nexus, "UPDATE targets SET awaiting_recip=0 WHERE person_id=2")
+        sync_z0id.sync_from_z0id(conn, nexus)
+        _sql(nexus, "UPDATE targets SET awaiting_recip=1 WHERE person_id=2")
+        for _ in range(2):
+            sync_z0id.sync_from_z0id(conn, nexus)
+            assert _policy(conn) == (False, "AWAITING_RECIP")
+            assert _target_row(conn, _bob(conn))[1][:10] == _ago(0)[:10]
+
+
+@pytest.mark.parametrize("persist", [True, False])
+@pytest.mark.parametrize("age", [55, 40, 20])
+def test_r3_p2_1_backfilled_history_cannot_resurrect_an_expired_hold(tmp_path, db_path, persist, age):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(60))
+    with db.connect(db_path) as conn:
+        sync_z0id.sync_from_z0id(conn, nexus)
+        graph.check_reciprocity(conn, _bob(conn), persist=persist)
+        _add_outreach(nexus, age)
+        for _ in range(2):
+            sync_z0id.sync_from_z0id(conn, nexus)
+            verdict = graph.check_reciprocity(conn, _bob(conn))
+            assert verdict["state"] in ("UNTOUCHED", "VALUE_SHIPPED"), verdict
+
+
+@pytest.mark.parametrize("stars_only", [True, False])
+def test_r3_p1_3_a_metadata_refresh_keeps_the_stored_policy(tmp_path, db_path, stars_only):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(3))
+    _sql(nexus, "CREATE TABLE repo_intel (repo TEXT, stars INTEGER)")
+    _sql(nexus, "INSERT INTO repo_intel VALUES (?, 100)", (REPO.lower(),))
+    wide = tmp_path / "wide.db"
+    _sql(wide, "CREATE TABLE repos (full_name TEXT, stars INTEGER)")
+    _sql(wide, "INSERT INTO repos VALUES (?, 100)", (REPO.lower(),))
+    with db.connect(db_path) as conn:
+        _intel(conn, REPO, ["policy:AI_BAN"], "a library", _ago(9))
+        _intel(conn, REPO.lower(), ["policy:OPEN_STANDARD"], "", _ago(1))
+        for _ in range(2):
+            sync_z0id.sync_from_z0id(conn, nexus, wide_db_path=None if stars_only else wide)
+            assert policy.check_repo_policy(conn, REPO)["kind"] == "AI_BAN"
+            assert playbooks.preflight_pr(conn, REPO, "Fix", "body")["ok"] is False
+        assert tuple(conn.execute("SELECT stars, description FROM repo_intel").fetchone()) == (100, "a library")
+
+
+@pytest.mark.parametrize("marker", ["AI_BAN", "LICENSE_RIDER"])
+def test_r3_p1_4_a_matching_ban_never_takes_over_a_legacy_claim(tmp_path, db_path, marker):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(3), bans=[marker])
+    ai_ban = {"AI_POLICY.md": "We do not accept AI-generated pull requests.\n"}
+    with db.connect(db_path) as conn:
+        _raw_playbook(conn, REPO, _ago(9), bans=[marker])
+        playbooks.learn_playbook(conn, _fake_github(ai_ban), "acme-labs/widget")
+        sync_z0id.sync_from_z0id(conn, nexus)
+        _sql(nexus, "UPDATE repo_playbooks SET red_autobans_json='[]'")
+        sync_z0id.sync_from_z0id(conn, nexus)
+        learned = playbooks.learn_playbook(conn, _fake_github({}), "acme-labs/widget")
+        assert learned["bans"] == [marker]
+        assert playbooks.preflight_pr(conn, REPO, "Fix", "body")["ok"] is False
+
+
+def test_r3_p2_2_a_source_sync_cannot_weaken_a_legacy_cap(tmp_path, db_path):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(3))  # source cap: 3
+    with db.connect(db_path) as conn:
+        _raw_playbook(conn, REPO.lower(), _ago(30), cap=1, sections=["Testing"])
+        _raw_playbook(conn, REPO, _ago(1), cap=8, sections=[{"archetype": "CARRIER_REVIEW"}])
+        for _ in range(2):
+            sync_z0id.sync_from_z0id(conn, nexus)
+            problems = playbooks.preflight_pr(conn, REPO, "Fix", "## Testing", open_prs=1)["problems"]
+            assert problems == ["open PR cap reached (1/1)"]
+
+
+@pytest.mark.parametrize("public_cap", [None, 8])
+def test_r3_p2_3_export_carries_only_the_learned_cap_and_bans(tmp_path, db_path, public_cap):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(3), bans=["vault only"])  # source cap: 3
+    text = "You must add tests.\n" + (f"Keep at most {public_cap} open PRs.\n" if public_cap else "")
+    docs = _fake_github({"CONTRIBUTING.md": text})
+
+    def transport(method, url, headers, body):
+        if url.endswith("/repos/acme-labs/widget"):
+            return 200, {}, json.dumps({"default_branch": "main", "private": False}).encode()
+        return docs.transport(method, url, headers, body)
+
+    with db.connect(db_path) as conn:
+        _raw_playbook(conn, REPO, _ago(9), bans=["legacy only"], cap=2)
+        sync_z0id.sync_from_z0id(conn, nexus)
+        playbooks.learn_playbook(conn, GitHubClient(token="t", transport=transport), "acme-labs/widget")
+        [book] = commons.export_commons(conn)["playbooks"]
+        assert (book["max_open_prs"], book["bans"]) == (public_cap, [])
+        assert playbooks.get_playbook(conn, REPO)["max_open_prs"] == 2  # preflight keeps the strictest
+
+
+@pytest.mark.parametrize("contributing", [
+    "We do not accept AI-generated pull requests.\n",
+    "# Contributing\n\nThanks! We do not accept\nAI-generated pull requests.\n",
+    "## Rules\n- No AI-generated contributions.\n",
+    "> We do not accept\n> AI-generated pull requests.\n",
+    "We welcome human contributors but do not accept AI-generated pull requests.\n",
+    "We do not accept code generated by AI tools (e.g. ChatGPT or Copilot).\n",
+])
+def test_r3_p1_5_a_blanket_ban_in_contributing_blocks(conn, contributing):
+    learned = playbooks.learn_playbook(conn, _fake_github({"CONTRIBUTING.md": contributing}), "acme-labs/widget")
+    assert learned["bans"][0] == "AI_BAN"
+    assert playbooks.preflight_pr(conn, REPO, "Fix", "body")["ok"] is False
+
+
+@pytest.mark.parametrize("contributing", [
+    "### Models we do not accept\n\nWe do not accept AI-generated PRs from Gemini models.\n",
+    "Do not use Claude models for PRs.\n",
+    "We welcome the use of LLMs for coding, but we expect a human in the loop who understands the work.\n",
+])
+def test_r3_p1_5_a_rule_about_one_model_is_not_a_repo_ban(conn, contributing):
+    playbooks.learn_playbook(conn, _fake_github({"CONTRIBUTING.md": contributing}), "acme-labs/widget")
+    assert policy.check_repo_policy(conn, REPO)["blocked"] is False
+
+
+def test_r3_base_old_incoming_history_cannot_clear_a_fresh_outbound_dm(tmp_path, db_path):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(90))
+    _sql(nexus, "UPDATE targets SET awaiting_recip=0 WHERE person_id=2")
+    _sql(nexus, "CREATE TABLE x_contacts (id TEXT, handle TEXT, dm_sent INTEGER, dm_recv INTEGER,"
+                " last_interaction_at TEXT)")
+    _sql(nexus, "INSERT INTO x_contacts VALUES ('7', 'bob-x', 2, 2, ?)", (_ago(60),))
+    with db.connect(db_path) as conn:
+        sync_z0id.sync_from_z0id(conn, nexus)
+        eid = graph.find_entity(conn, "x", "bob-x")
+        graph.record_touch(conn, eid, "x", "out", "dm")
+        _sql(nexus, "UPDATE x_contacts SET dm_recv=3, last_interaction_at=?", (_ago(55),))
+        sync_z0id.sync_from_z0id(conn, nexus)
+        assert _target_row(conn, eid)[0] == "AWAITING_RECIP"
+        assert graph.check_reciprocity(conn, eid)["can_dm"] is False
+        _sql(nexus, "UPDATE x_contacts SET dm_recv=4, last_interaction_at=?", (_ago(-1),))  # a real reply
+        sync_z0id.sync_from_z0id(conn, nexus)
+        assert _target_row(conn, eid)[0] == "WARM_BRIDGE"
+
+
+def test_r3_p1_2_a_reraised_flag_during_a_cooldown_outlasts_it(tmp_path, db_path):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(20))
+    with db.connect(db_path) as conn:
+        sync_z0id.sync_from_z0id(conn, nexus)
+        graph.check_reciprocity(conn, _bob(conn), persist=True)  # ran out: cooldown still running
+        for flag in (0, 1):
+            _sql(nexus, "UPDATE targets SET awaiting_recip=? WHERE person_id=2", (flag,))
+            sync_z0id.sync_from_z0id(conn, nexus)
+        state, stamp, cooldown = _target_row(conn, _bob(conn))[:3]
+        assert (state, stamp[:10]) == ("AWAITING_RECIP", _ago(0)[:10])
+        assert cooldown > _ago(0)
+        assert graph.check_reciprocity(conn, _bob(conn))["state"] == "COOLDOWN_30D"
