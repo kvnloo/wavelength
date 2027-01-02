@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -13,7 +14,7 @@ from urllib.parse import quote
 
 from . import config
 
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 
 
 def utcnow() -> str:
@@ -74,12 +75,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_meta'"
     ).fetchone()
     version = get_meta(conn, "schema_version") if exists else ""
-    if version == SCHEMA_VERSION:
-        return
-    if version not in {"", "1", "2"}:
+    if version not in {"", "1", "2", "3", SCHEMA_VERSION}:
         raise RuntimeError(f"Unsupported database schema version {version}")
+    # Two branches both stamped "3" with different tables, so the stamp alone proves nothing.
+    schema = _schema_sql()
+    required = set(re.findall(r"CREATE (?:VIRTUAL )?TABLE IF NOT EXISTS (\w+)", schema))
+    present = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if version == SCHEMA_VERSION and required <= present:
+        return
     try:
-        conn.executescript("BEGIN IMMEDIATE;\n" + _schema_sql())
+        conn.executescript("BEGIN IMMEDIATE;\n" + schema)
         conn.execute(
             "INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', ?)",
             (SCHEMA_VERSION,),

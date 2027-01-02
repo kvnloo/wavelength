@@ -1,7 +1,7 @@
 # Architecture: one source of truth per fact
 
 ```text
-z0id/data/nexus/nexus/nexus.db     private vault, guarded by 17 triggers. Source of record.
+<z0id-vault>/nexus.db              private vault, guarded by 17 triggers. Source of record.
         │  wavelength sync-z0id    one way, metadata only
         ▼
 ~/.wavelength/wavelength.db        derived graph + repo policy + action queue (SQLite, mode 0600)
@@ -11,7 +11,8 @@ z0id/data/nexus/nexus/nexus.db     private vault, guarded by 17 triggers. Source
         └── wavelength CLI
 ```
 
-Elements (`#247`) and `oss-factory` should read through the HTTP API, MCP or CLI, never their own copy.
+The social surfaces in `kvnloo/elements` (pull request `kvnloo/elements#247`: collaborator cards,
+editable drafts and Wavelength feeds) and `oss-factory` should read through the HTTP API, MCP or CLI, never their own copy.
 
 ## Who owns what
 

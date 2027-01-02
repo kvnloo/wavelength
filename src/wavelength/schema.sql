@@ -1,4 +1,4 @@
--- Wavelength schema v2. Metadata only: raw message bodies are never stored.
+-- Wavelength schema v4. Metadata only: raw message bodies are never stored.
 
 CREATE TABLE IF NOT EXISTS schema_meta (
     key   TEXT PRIMARY KEY,
