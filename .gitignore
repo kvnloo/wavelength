@@ -13,3 +13,4 @@ atlas/node_modules/
 atlas/dist/
 atlas/engine/
 atlas/data/atlas.json
+atlas/package-lock.json

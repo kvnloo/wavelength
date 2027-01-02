@@ -32,6 +32,11 @@ GENERIC_FORBIDDEN: dict[str, str] = {
     "telegram-bot-token": r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b",
 }
 
+# The maintainer's handle must not reach the Atlas frontend. The only exception is the public engine repo.
+ATLAS_FORBIDDEN: dict[str, re.Pattern[str]] = {
+    "atlas-personal-handle": re.compile(r"kvnloo(?!/radial-atlas\b)", re.I),
+}
+
 
 def load_patterns(blocklist_file: Path | None = None) -> dict[str, re.Pattern[str]]:
     compiled = {name: re.compile(rx) for name, rx in GENERIC_FORBIDDEN.items()}
@@ -98,8 +103,24 @@ def scan_tree(
             continue
         if b"\0" in data[:4096]:
             continue
-        hits += scan_text(data.decode("utf-8", "replace"), rel, compiled, allow)
+        text = data.decode("utf-8", "replace")
+        hits += scan_text(text, rel, compiled, allow)
+        if path.relative_to(root).parts[0] == "atlas":
+            hits += scan_text(text, rel, ATLAS_FORBIDDEN, allow)
     return hits
+
+
+def _git_log(root: Path, *args: str) -> str:
+    try:
+        return subprocess.run(
+            ["git", "log", "--all", "-p", "--no-color", *args],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return ""
 
 
 def scan_history(
@@ -108,27 +129,18 @@ def scan_history(
     allow: re.Pattern[str] | None = None,
 ) -> list[str]:
     compiled = patterns if patterns is not None else load_patterns()
-    try:
-        log = subprocess.run(
-            [
-                "git",
-                "log",
-                "--all",
-                "-p",
-                "--no-color",
-                "--format=commit %H%nauthor %an <%ae>%nmsg %B",
-                "--",
-                ".",
-                ":(exclude)tests/test_zero_leak.py",
-            ],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        return []
-    return scan_text(log, "git-history", compiled, allow)
+    log = _git_log(
+        root,
+        "--format=commit %H%nauthor %an <%ae>%nmsg %B",
+        "--",
+        ".",
+        ":(exclude)tests/test_zero_leak.py",
+    )
+    # Diffs only: commit authors legitimately carry the maintainer's handle.
+    atlas_log = _git_log(root, "--format=", "--", "atlas")
+    return scan_text(log, "git-history", compiled, allow) + scan_text(
+        atlas_log, "git-history:atlas", ATLAS_FORBIDDEN, allow
+    )
 
 
 def main(argv: list[str]) -> int:

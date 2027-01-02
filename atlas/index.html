@@ -41,6 +41,174 @@
     white-space: nowrap;
     vertical-align: bottom;
   }
+  .bpage { overflow-wrap: anywhere; }
+  .bpage .acts a { max-width: 100%; height: auto; min-height: 44px; }
+  .moves h3, .feedback h3 {
+    margin: 0;
+    font: 13px "Archivo Black", sans-serif;
+  }
+  .moves h3 {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    padding: 10px 3px 8px;
+  }
+  .moves small {
+    color: var(--acc);
+    font: 11px "IBM Plex Mono", monospace;
+  }
+  .move-strip {
+    display: flex;
+    gap: 9px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line2) transparent;
+    padding-bottom: 4px;
+  }
+  .move-card, .feedback-tags button {
+    background: var(--panel);
+    border: 1px solid var(--line2);
+    border-radius: 12px;
+    min-height: 44px;
+    min-width: 0;
+  }
+  .move-card {
+    flex: 0 0 min(218px, 76%);
+    padding: 11px 13px;
+    text-align: left;
+    scroll-snap-align: start;
+  }
+  .move-card b {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    margin: 4px 0 6px;
+    font-size: 17px;
+  }
+  .move-card span {
+    display: flex;
+    justify-content: space-between;
+    font-size: 13px;
+    color: color-mix(in srgb, var(--ink) 75%, var(--mute));
+  }
+  .move-card i { color: var(--acc); font-style: normal; }
+  .feedback > div:first-child {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  [data-export-feedback] {
+    color: var(--acc);
+    min-height: 44px;
+    padding-inline: 4px;
+    font-size: 13px;
+  }
+  .feedback-tags {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+    gap: 6px;
+  }
+  .feedback-tags button { font-size: 13px; font-weight: 600; }
+  .feedback-tags button[aria-pressed="true"] {
+    background: var(--acc);
+    border-color: var(--acc);
+    color: var(--bg);
+  }
+  .move-card:hover, .feedback-tags button:hover { border-color: var(--acc); }
+  :is(.feedback, .moves) button:focus-visible { outline: 2px solid var(--acc); outline-offset: -3px; }
+  #scope {
+    display: flex;
+    flex: none;
+    margin-left: auto;
+    padding: 2px;
+    background: var(--panel);
+    border: 1px solid var(--line2);
+    border-radius: 999px;
+  }
+  #scope button {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 11px;
+    border-radius: 999px;
+    white-space: nowrap;
+    font: 600 13px "Instrument Sans", sans-serif;
+    color: var(--ink);
+  }
+  #scope button small { font: 10px "IBM Plex Mono", monospace; color: var(--mute); }
+  #scope button.on { background: var(--acc); color: var(--bg); }
+  #scope button.on small { color: var(--bg); }
+  #scope button:focus-visible { outline: 2px solid var(--ink); outline-offset: -3px; }
+  #scope ~ .live[hidden] ~ .motion { margin-left: 0; }
+  @media (max-width: 899px) {
+    html .top { padding-top: calc(var(--sat) + 4px); padding-bottom: 4px; }
+    .row1 { flex-wrap: nowrap; }
+    .railrow { padding-block: 2px; }
+    html .rail .filt { margin-top: 0; padding-block: 2px; }
+    html .metro { top: calc(var(--sat) + 60px); }
+    /* At full height the rail would ride up over the header and the Focus / All switch. */
+    body:has(#sheet:is([data-snap="full"], [data-snap="find"])) #rail { visibility: hidden; }
+    html[data-panel="wide"] .pfw { margin-inline: -12px; padding-inline: 12px; }
+    .pfr { height: 44px; }
+    .pfr > * { vertical-align: middle; }
+    .move-strip { scrollbar-width: none; }
+  }
+  .wl-live, #wlq .wl-body { display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
+  .wl-live label, .wl-card label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--mute); }
+  .wl-live :is(input, textarea), .wl-card input {
+    width: 100%; box-sizing: border-box; min-height: 44px; padding: 9px 11px; font: 16px "Instrument Sans", sans-serif;
+    color: var(--ink); background: var(--panel); border: 1px solid var(--line2); border-radius: 10px;
+  }
+  .wl-row { display: flex; gap: 8px; }
+  .wl-live :is(button, a), #wlq :is(button, a) {
+    display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; padding: 0 14px;
+    border: 1px solid var(--line2); border-radius: 12px; background: var(--panel); color: var(--ink);
+    font: 600 14px "Instrument Sans", sans-serif; text-decoration: none;
+  }
+  .wl-row > * { flex: 1; }
+  .wl-live :is(button, a):hover, #wlq :is(button, a):hover { border-color: var(--acc); }
+  .wl-live :focus-visible, #wlq :focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+  #wlq button:disabled { opacity: 0.45; }
+  #wlq .wl-ok { border-color: #63c78a; color: #63c78a; }
+  #wlq .wl-no { border-color: #e27d52; color: #e27d52; }
+  .wl-live :is(p, ul, h4), #wlq :is(p, ul, h3) { margin: 0; }
+  .wl-live ul, #wlq ul { padding-left: 18px; }
+  .wl-warn { color: #f0b354; }
+  .wl-mute { color: var(--mute); }
+  .wl-paused { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .wl-paused button { flex: none; white-space: nowrap; }
+  .wl-live { margin-top: 10px; }
+  #wlq {
+    box-sizing: border-box; width: min(560px, 100vw); max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0 0 0 auto;
+    padding: 0 14px calc(14px + env(safe-area-inset-bottom)); border: 0; border-left: 1px solid var(--line2);
+    background: var(--bg); color: var(--ink); overflow-y: auto;
+  }
+  #wlq::backdrop { background: rgba(0, 0, 0, 0.55); }
+  #wlq header {
+    position: sticky; top: 0; display: flex; justify-content: space-between; align-items: center;
+    padding: calc(10px + env(safe-area-inset-top)) 0 10px; background: var(--bg);
+  }
+  #wlq h2 { margin: 0; font: 18px "Archivo Black", sans-serif; }
+  #wlq h3 { font: 13px "Archivo Black", sans-serif; margin-top: 6px; }
+  .wl-card { display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px solid var(--line2); border-radius: 12px; }
+  .wl-card small { color: var(--mute); font: 11px "IBM Plex Mono", monospace; }
+  #wlq li a { border: 0; background: none; padding: 0; justify-content: flex-start; color: var(--acc); }
+  #wl-queue {
+    flex: none; min-height: 44px; min-width: 44px; padding: 0 12px; border-radius: 999px; white-space: nowrap;
+    background: var(--panel); border: 1px solid var(--line2); color: var(--ink); font: 600 13px "Instrument Sans", sans-serif;
+  }
+  #wl-queue small { font: 10px "IBM Plex Mono", monospace; color: var(--acc); }
+  #wl-queue:focus-visible { outline: 2px solid var(--ink); outline-offset: -3px; }
+  html .row1 #wl-queue ~ .motion { margin-left: 0; }
+  @media (max-width: 480px) {
+    html .row1 { gap: 6px; }
+    .row1 .brand { min-width: 0; }
+    .row1 .brand :is(b, small) { display: none; }
+  }
+
   @media (max-width: 720px) {
     html, body {
       font-size: 15px;
@@ -70,6 +238,7 @@
     .lbtn,
     .lrow,
     .ptab,
+    .sortmenu button,
     #body th button {
       min-height: 44px;
     }
@@ -96,7 +265,9 @@
 <script type="module">
 import { createAtlasApp } from "./engine/src/app/app.js";
 import adapter from "./adapter.js";
-createAtlasApp({ root: document.body, adapter });
+import { live } from "./live.js";
+await live.probe();
+live.mount(await createAtlasApp({ root: document.body, adapter }));
 </script>
 </body>
 </html>

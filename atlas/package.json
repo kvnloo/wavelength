@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Radial Atlas adapter for Wavelength (single-player local social & OSS graph).",
   "dependencies": {
-    "atlas-engine": "github:kvnloo/radial-atlas#1f5acb3"
+    "atlas-engine": "github:kvnloo/radial-atlas#e166a44"
   },
   "scripts": {
     "build": "node ./node_modules/atlas-engine/tools/bundle.mjs . ./dist",

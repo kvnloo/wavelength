@@ -215,3 +215,14 @@ def test_export_atlas_caches_reciprocity_once_per_entity(seeded, monkeypatch):
     entity_count = seeded.execute("SELECT COUNT(*) FROM entities WHERE kind != 'repo'").fetchone()[0]
     atlas.export_atlas(seeded)
     assert calls == entity_count
+
+
+def test_export_atlas_flags_owner_and_never_suggests_a_warm_check_in(seeded, monkeypatch):
+    monkeypatch.delenv("WAVELENGTH_OWNER", raising=False)
+    warm = [i["id"] for i in atlas.export_atlas(seeded)["items"] if i["id"].startswith("opp:warm:")]
+    eid = int(warm[0].rsplit(":", 1)[1])
+    with seeded:
+        seeded.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('owner_entity_id', ?)", (str(eid),))
+    items = atlas.export_atlas(seeded)["items"]
+    assert [i["id"].rsplit(":", 1)[1] for i in items if i.get("is_owner")] == [str(eid)]
+    assert f"opp:warm:{eid}" not in {i["id"] for i in items}

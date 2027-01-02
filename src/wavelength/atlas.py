@@ -268,6 +268,8 @@ def export_atlas(
     items: list[dict[str, Any]] = []
     recip_by_eid: dict[int, dict[str, Any]] = {}
 
+    owner_eid = graph.owner_entity(conn)
+
     # 1. People and Creators
     for e in entities:
         eid = e["id"]
@@ -407,6 +409,7 @@ def export_atlas(
             "evidence": evidence[:10],
             "text": bio or f"{_scrub(e['name'], 80)} linked across {plat_summary}.",
             "src": "wavelength",
+            "is_owner": eid == owner_eid,
         })
 
     # 2. Repos
@@ -651,7 +654,6 @@ def export_atlas(
             "src": "wavelength",
         })
 
-    owner_eid = graph.owner_entity(conn)
     for e in entities:
         eid = e["id"]
         if eid not in entity_item_id or (owner_eid is not None and eid == owner_eid):

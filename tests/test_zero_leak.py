@@ -62,3 +62,11 @@ def test_deploy_up_sh_handles_empty_db_args_under_bash_nounset():
     assert re.search(r'(?<!\+)"\$\{DB_ARGS\[@\]\}"', up_sh) is None
     assert re.search(r'(?<!\+)\$\{DB_ARGS\[\*\]\}', up_sh) is None
     assert '${DB_ARGS[@]+"${DB_ARGS[@]}"}' in up_sh
+
+
+def test_scanner_rejects_maintainer_handle_under_atlas(tmp_path):
+    (tmp_path / "atlas").mkdir()
+    (tmp_path / "atlas" / "adapter.js").write_text("if (/@kvnloo\\b/i.test(t.name)) continue;\n", encoding="utf-8")
+    (tmp_path / "atlas" / "package.json").write_text('"github:kvnloo/radial-atlas#e166a44"\n', encoding="utf-8")
+    (tmp_path / "README.md").write_text("https://github.com/kvnloo/wavelength\n", encoding="utf-8")
+    assert zl.scan_tree(tmp_path) == ["atlas/adapter.js:1: atlas-personal-handle"]

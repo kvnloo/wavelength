@@ -1,11 +1,11 @@
 # Multi-stage single-player Wavelength + Radial Atlas image.
 # Stage 1 bundles the Radial Atlas frontend against pinned kvnloo/radial-atlas.
 FROM node:22-slim AS atlas-builder
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates patch \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /build/atlas
-COPY atlas/package.json atlas/index.html atlas/adapter.js ./
-RUN npm install --no-audit --no-fund && npm run build
+COPY atlas/package.json atlas/index.html atlas/adapter.js atlas/live.js atlas/engine.patch ./
+RUN npm install --no-audit --no-fund && npm run build && patch -s -p1 -d dist/engine < engine.patch
 
 # Stage 2 installs Wavelength (stdlib-only Python) and mounts the bundled Atlas.
 FROM python:3.12-slim

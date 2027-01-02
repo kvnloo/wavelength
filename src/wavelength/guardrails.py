@@ -58,6 +58,10 @@ def _text(value: str, name: str, *, required: bool = False, limit: int = 1000) -
     return value.strip()
 
 
+# A manual pause has its own scope, so resuming it can never clear a hard stop or a cooldown.
+PAUSE_SCOPE = "@pause"
+
+
 def set_repo_guard_state(
     conn: sqlite3.Connection, repo: str, state: str, *, scope_key: str = "",
     cooldown_until: datetime | str | None = None, reason: str = "", now: datetime | str | None = None,
@@ -152,9 +156,9 @@ def evaluate_admission(
     now = utc_datetime(now)
     state_rows = conn.execute(
         "SELECT state, cooldown_until, reason FROM repo_guard_state "
-        "WHERE repo_key=? AND scope_key IN ('', ?) ORDER BY "
+        "WHERE repo_key=? AND scope_key IN ('', ?, ?) ORDER BY "
         "CASE state WHEN 'hard_stop' THEN 0 WHEN 'project_paused' THEN 1 ELSE 2 END",
-        (repo, artifact_key),
+        (repo, PAUSE_SCOPE, artifact_key),
     )
     for row in state_rows:
         state = row["state"]

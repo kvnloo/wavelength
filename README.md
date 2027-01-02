@@ -34,7 +34,7 @@ Wavelength: the graph, reciprocity state and Radial Atlas
 - **z0id owns the data.** Raw exports, full message text and anything used for personal training live in z0id, a separate private project on your own machine. Wavelength is not a place to archive them.
 - **Wavelength connects to it.** It works from derived signals, such as how many messages went each way and when the last one was. Message text does not cross over.
 - **The proof rule still applies.** Some exports, Facebook's included, identify people only by name. A name is not proof, so those people stay separate and a name match is only ever an unconfirmed suggestion.
-- **The connection is yours to run.** This package does not ship a z0id importer. Connect them with a local export step that writes the Radial Atlas JSON, or use `ingest archive` for the formats it supports. z0id is optional.
+- **The connection is yours to run.** `wavelength sync-z0id` copies derived metadata from a local z0id database, one way. You can also use `ingest archive` for the formats it supports. z0id is optional. See [ARCHITECTURE.md](ARCHITECTURE.md).
 
 The stack itself has three parts:
 
@@ -107,7 +107,7 @@ Add it to any MCP client:
 { "mcpServers": { "wavelength": { "command": "wavelength-mcp" } } }
 ```
 
-Tools: `wavelength_who`, `wavelength_search`, `wavelength_path`, `wavelength_owed`, `wavelength_radar`, `wavelength_pulse`, `wavelength_playbook`, `wavelength_draft_dm_context`, `wavelength_add_proof`, `wavelength_repo_collaborators`. The server speaks JSON-RPC 2.0 over stdio.
+Tools: `wavelength_who`, `wavelength_search`, `wavelength_path`, `wavelength_owed`, `wavelength_radar`, `wavelength_pulse`, `wavelength_playbook`, `wavelength_draft_dm_context`, `wavelength_add_proof`, `wavelength_repo_collaborators`, `wavelength_check_policy`, `wavelength_record_interaction`, `wavelength_add_by_handle`, `wavelength_pause_project`, `wavelength_doctor`, `wavelength_policy_status`, `wavelength_reply_debt`, `wavelength_daily_digest`, `wavelength_preflight_action`. The server speaks JSON-RPC 2.0 over stdio.
 
 ## HTTP API & Radial Atlas Host
 
@@ -121,8 +121,15 @@ GET  /api/v1/repo/{owner}/{name}/playbook
 GET  /api/v1/owed?limit=50
 GET  /api/v1/radar?limit=30
 GET  /api/v1/pulse?limit=30
+GET  /api/queue?status=proposed
+GET  /api/reply-debt
+GET  /api/digest
+POST /api/queue/decide     {"action_id","status","head_sha","open_prs"}
+POST /api/v1/pause-project {"node_id","project_tag","reason","resume"}
 POST /api/v1/draft-dm      {"handle","platform","repo","pr_number","pr_title","context"}
 ```
+
+[ARCHITECTURE.md](ARCHITECTURE.md) lists every route and which table each one writes.
 
 ## Privacy
 

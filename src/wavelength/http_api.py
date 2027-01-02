@@ -13,12 +13,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import atlas, config, graph, playbooks, pulse, radar, service
-from .db import connect, resolve_path, stats
+from . import atlas, config, graph, playbooks, policy, pulse, radar, service
+from .db import connect, resolve_path, stats, utc_datetime
 
 DEFAULT_PORT = 7742
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
 MAX_BODY = 64 * 1024
+
+FEEDBACK_TAGS = ("Feels like me", "Wrong reason", "Too much work", "Not now", "Dismiss theme", "Pause project")
+_SEG = r"[A-Za-z0-9_.-]{1,100}"
+NODE_ID = re.compile(rf"(?:person|creator|opp:(?:warm|goal|owed)):[0-9]{{1,18}}|repo:{_SEG}/{_SEG}")
+# Every route that writes requires a JSON content type, which a cross-origin page cannot send without preflight.
+JSON_ONLY = {"/api/queue/decide", "/api/preflight", "/api/v1/pause-project", "/api/v1/feedback"}
 
 MIME_OVERRIDES: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
@@ -84,6 +90,22 @@ def _resolve_static(atlas_root: Path, url_path: str) -> tuple[int, Path | None]:
     if not candidate.is_file():
         return 404, None
     return 200, candidate
+
+
+def _append_feedback(db_path: str | None, event: dict) -> dict:
+    """Append one Atlas feedback event to ``feedback.jsonl`` beside the database (mode 0600)."""
+    ts = event.get("ts")
+    if (set(event) != {"node_id", "tag", "action", "ts"}
+            or not isinstance(event["node_id"], str) or not NODE_ID.fullmatch(event["node_id"])
+            or event["tag"] not in FEEDBACK_TAGS or event["action"] not in ("add", "remove")
+            or not isinstance(ts, str) or len(ts) > 32):
+        raise ValueError("Invalid feedback event")
+    utc_datetime(ts)
+    path = resolve_path(db_path).with_name("feedback.jsonl")
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "ab") as log:
+        log.write(json.dumps(event, separators=(",", ":")).encode() + b"\n")
+    return {"ok": True}
 
 
 def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None = None):
@@ -192,6 +214,8 @@ def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None =
             if path == "/api/health":
                 report = service.doctor_report(conn)
                 return (200 if report["ok"] else 503), report
+            if path == "/api/v1/pauses":
+                return 200, service.node_pauses(conn, qs.get("node_id", [""])[0])
             if path == "/api/policy":
                 return 200, service.policy_status(conn, repo)
             if path == "/api/reply-debt":
@@ -232,7 +256,8 @@ def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None =
                 return 200, graph.who(conn, unquote(m.group(1)), qs.get("platform", ["github"])[0])
             m = re.fullmatch(r"/api/v1/repo/([^/]+)/([^/]+)/playbook", path)
             if m:
-                return 200, playbooks.get_playbook(conn, f"{unquote(m.group(1))}/{unquote(m.group(2))}")
+                name = f"{unquote(m.group(1))}/{unquote(m.group(2))}"
+                return 200, {**playbooks.get_playbook(conn, name), "repo_policy": policy.check_repo_policy(conn, name)}
             if path == "/api/v1/owed":
                 return 200, {"items": graph.owed_items(conn, _limit(qs, 50))}
             if path == "/api/v1/radar":
@@ -245,10 +270,9 @@ def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None =
             if not self._guard():
                 return
             path = urlparse(self.path).path
-            if path not in {"/api/v1/draft-dm", "/api/queue/decide", "/api/preflight"}:
+            if path != "/api/v1/draft-dm" and path not in JSON_ONLY:
                 return self._send(404, {"error": "not found"})
-            if (path in {"/api/queue/decide", "/api/preflight"}
-                    and self.headers.get_content_type() != "application/json"):
+            if path in JSON_ONLY and self.headers.get_content_type() != "application/json":
                 return self._send(415, {"error": "expected application/json"})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -259,6 +283,8 @@ def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None =
                 payload = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(payload, dict):
                     raise ValueError("body must be a JSON object")
+                if path == "/api/v1/feedback":
+                    return self._send(200, _append_feedback(db_path, payload), {"Cache-Control": "no-store"})
                 conn = connect(db_path)
                 try:
                     if path == "/api/queue/decide":
@@ -268,6 +294,16 @@ def make_handler(db_path: str | None, atlas_dir: str | os.PathLike[str] | None =
                         result = service.decide_queued_action(
                             conn, payload.get("action_id"), payload.get("status"),
                             head_sha=payload.get("head_sha", ""), open_prs=payload.get("open_prs"),
+                        )
+                    elif path == "/api/v1/pause-project":
+                        if set(payload) - {"node_id", "project_tag", "reason", "resume"}:
+                            raise ValueError("Unexpected pause fields")
+                        node_id, tag = payload.get("node_id"), payload.get("project_tag", "")
+                        if not isinstance(node_id, str) or not isinstance(tag, str):
+                            raise ValueError("node_id and project_tag must be strings")
+                        result = service.pause_node_project(
+                            conn, node_id, tag, reason=str(payload.get("reason", "")),
+                            resume=payload.get("resume") is True,
                         )
                     elif path == "/api/preflight":
                         allowed = {"repo", "title", "body", "action_kind", "artifact_key", "head_sha",

@@ -86,6 +86,11 @@ def draft_dm(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any
         elif ch_info and ch_info.get("stale") and platform not in rec_chs:
             last_d = ch_info["last_at"][:10] if ch_info.get("last_at") else "unknown date"
             warning = f"stale history on {platform} (last {last_d}){alt}"
+    repo_tag = str(payload.get("repo") or "").strip()
+    if card["found"] and card.get("project_pauses"):
+        tags = [p["project_tag"] for p in card["project_pauses"]]
+        if not repo_tag or graph.norm_project_tag(repo_tag) in tags:
+            warning = "; ".join(filter(None, [f"project paused: {', '.join(tags)}", warning]))
     return {
         "platform": platform,
         "recipient": recipient,
@@ -94,6 +99,60 @@ def draft_dm(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any
         "beeper_uri": beeper.beeper_uri(platform, recipient, draft) if has_platform_handle else "",
         "reciprocity_warning": warning,
     }
+
+
+_NODE_ENTITY = re.compile(r"(?:person|creator|opp:warm):([0-9]{1,18})")
+
+
+def _node_target(conn: sqlite3.Connection, node_id: str) -> tuple[int | None, str]:
+    """Map an Atlas node id to ``(entity_id, repo)``. A repo's entity is its owner, if known."""
+    if match := _NODE_ENTITY.fullmatch(node_id):
+        entity_id = int(match[1])
+        if graph.get_entity(conn, entity_id) is None:
+            raise ValueError(f"unknown node {node_id!r}")
+        return entity_id, ""
+    if node_id.startswith("repo:"):
+        repo = policy_pipeline.normalize_repo(node_id.removeprefix("repo:"))
+        return graph.find_entity(conn, "github", repo.split("/")[0]), repo
+    raise ValueError(f"unsupported node id {node_id!r}")
+
+
+def node_pauses(conn: sqlite3.Connection, node_id: str) -> dict[str, Any]:
+    entity_id, repo = _node_target(conn, node_id)
+    pauses = graph.list_project_pauses(conn, entity_id=entity_id) if entity_id is not None else []
+    if not repo:
+        return {"node_id": node_id, "project_pauses": pauses}
+    tag = graph.norm_project_tag(repo)
+    return {
+        "node_id": node_id,
+        "project_pauses": [p for p in pauses if p["project_tag"] == tag],
+        "repo_paused": conn.execute(
+            "SELECT 1 FROM repo_guard_state WHERE repo_key=? AND scope_key=? AND state='project_paused'",
+            (repo, guardrails.PAUSE_SCOPE),
+        ).fetchone() is not None,
+    }
+
+
+def pause_node_project(
+    conn: sqlite3.Connection, node_id: str, project_tag: str = "", *, reason: str = "", resume: bool = False,
+) -> dict[str, Any]:
+    """Pause or resume from an Atlas node.
+
+    A person or creator gets a ``project_pauses`` row. A repo is blocked from new queue admission, and also
+    gets a ``project_pauses`` row when its owner is a known entity.
+    """
+    entity_id, repo = _node_target(conn, node_id)
+    tag = graph.norm_project_tag(project_tag or repo)
+    if entity_id is not None:
+        if resume:
+            graph.resume_project(conn, entity_id, tag)
+        else:
+            graph.pause_project(conn, entity_id, tag, reason=reason)
+    if repo:
+        guardrails.set_repo_guard_state(
+            conn, repo, "active" if resume else "project_paused", scope_key=guardrails.PAUSE_SCOPE, reason=reason,
+        )
+    return {**node_pauses(conn, node_id), "project_tag": tag, "paused": not resume, "entity_id": entity_id}
 
 
 def policy_status(conn: sqlite3.Connection, repo: str | None = None, *, now=None) -> dict:

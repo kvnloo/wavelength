@@ -65,6 +65,9 @@ else
   (cd "$ROOT/atlas" && npm run build)
 fi
 
+# Wavelength's changes to the pinned engine (Focus / All, feedback, paging, zoom floor, live drawer block)
+patch -s -p1 -d "$OUT_DIR/engine" < "$ROOT/atlas/engine.patch"
+
 if [ "$NO_SERVE" -eq 1 ]; then
   echo "Ready. Start locally with:"
   echo "  $VENV/bin/wavelength ${DB_ARGS[*]+${DB_ARGS[*]} }serve --port $PORT --atlas-dir $OUT_DIR"

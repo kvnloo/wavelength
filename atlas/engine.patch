@@ -1,0 +1,364 @@
+diff --git a/src/app/app.js b/src/app/app.js
+index 4b8689b..f9c4815 100644
+--- a/src/app/app.js
++++ b/src/app/app.js
+@@ -77,7 +77,9 @@ export async function createAtlasApp({ root = document.body, adapter: AD, base =
+   const FACETS = AD.facets ?? [];
+   const state = { view: HOME, queue: "library", lens: "path", layout: DEF_LAYOUT, theme: store.get("theme", AD.defaultTheme ?? "dark"), facet: null, project: null, libMode: store.get("libMode", AD.defaultLibMode ?? "list"),
+     q: "", gs: new Map(), pins: new Set(), picksOnly: false, sel: null, picks: new Set(store.get("picks", [])), dissect: new Set(), radio: null, plist: null,
+-    browse: "groups", open: null, recent: store.get("recent", []), lanesOff: new Set(), mapFeel: null };
++    browse: "groups", open: null, recent: store.get("recent", []), lanesOff: new Set(), mapFeel: null,
++    // adapter.focus(items) -> the strongest few. Focus draws those; search always reads the whole library.
++    focus: !!AD.focus && store.get("focus", true) !== false };
+   const playedIds = new Set();
+ 
+   // --- elements ---------------------------------------------------------------------------------
+@@ -506,7 +508,7 @@ export async function createAtlasApp({ root = document.body, adapter: AD, base =
+ 
+   let refitT = 0;
+   const focusSel = (ms) => { const ids = tune?.rows?.length ? tune.rows.map((r) => r.t.id) : nbrs.slice(0, 6).map((n) => n.t.id); if (!ids.length) return A.focus(state.sel, ms); A.flyToIds([state.sel, ...ids], ms); A.focusId = state.sel; };
+-  function atlasRefit() { clearTimeout(refitT); refitT = setTimeout(() => { if (state.sel) focusSel(600); else if (result.ranked) A.flyToIds(result.hits.slice(0, 40).map((h) => h.t.id), 600); else A.focus(A.focusId, 600); }, 30); }
++  function atlasRefit() { clearTimeout(refitT); refitT = setTimeout(() => { if (sh.raf) return atlasRefit(); /* fit the map the sheet leaves at rest */ if (state.sel) focusSel(600); else if (result.ranked) A.flyToIds(result.hits.slice(0, 40).map((h) => h.t.id), 600); else A.focus(A.focusId, 600); }, 30); }
+ 
+   // --- sort + filters: one dense rail riding the sheet's top edge ----------------------------------
+   // The pill names the sort; hold it (or press hard) and slide to pick another, or tap it for the menu. The chips
+@@ -844,16 +846,51 @@ export async function createAtlasApp({ root = document.body, adapter: AD, base =
+       result = { hits: [{ t: like, score: 9 }, ...near.map((n) => ({ t: n.t, score: n.score }))], ranked: true };
+     } else result = search(all, { q: state.q, qv, expand, ...facets });
+     // Facets reshape the atlas itself (the kept items re-pack into full wedges); searches only light up.
+-    const pool = like || result.ranked ? search(all, facets).hits.map((h) => h.t) : result.hits.map((h) => h.t), ids = pool.length + ":" + (pool[0]?.id ?? "") + (pool[pool.length - 1]?.id ?? "") + org.id;
+-    if (ids !== atlasIds) { atlasIds = ids; A.setTracks(pool, org); }
+-    $("#count").textContent = pool.length === all.length ? all.length.toLocaleString() : `${pool.length.toLocaleString()} / ${all.length.toLocaleString()}`;
++    if (state.focus && !result.ranked) result = { hits: AD.focus(result.hits.map((h) => h.t)).map((t) => ({ t, score: 0 })), ranked: false };
++    drawMap();
+     state.mapFeel = null; lit = 0;
+     A.setLit(result.ranked ? result.hits.map((h) => h.t.id) : null);
+     A.setFeatured(result.ranked ? result.hits.slice(0, 8).map((h) => h.t.id) : []);
+     syncCrossLinks();
+     renderChips(); renderViews(); renderBody(scroll); renderMetro(); saveHash();
++    paintScope();
+     if (fly) { if (result.ranked) A.flyToIds(result.hits.slice(0, 40).map((h) => h.t.id)); else if (keepFn() || state.picksOnly) A.flyToIds(result.hits.slice(0, 400).map((h) => h.t.id)); else A.fitAll(650); }
+   }
++  // What the map holds: the list itself, or under a search the (focused) library plus every hit and the open item.
++  function drawMap() {
++    let pool = result.hits.map((h) => h.t);
++    if (like || result.ranked || state.sel) {
++      let base = pool;
++      if (result.ranked) { base = search(all, { picks: state.picksOnly ? state.picks : null, keep: keepFn() }).hits.map((h) => h.t); if (state.focus) base = AD.focus(base); }
++      const have = new Set(base), extra = (result.ranked ? pool : []).concat(state.sel ? byId.get(state.sel) ?? [] : []).filter((t) => !have.has(t) && have.add(t));
++      pool = base.concat(extra);
++    }
++    let h = 0; for (const t of pool) for (let i = 0; i < t.id.length; i++) h = (Math.imul(h, 31) + t.id.charCodeAt(i)) | 0;
++    const ids = `${pool.length}:${h}:${org.id}`;
++    if (ids !== atlasIds) { atlasIds = ids; A.setTracks(pool, org); }
++    mapCount = pool.length;
++    $("#count").textContent = pool.length === all.length ? all.length.toLocaleString() : `${pool.length.toLocaleString()} / ${all.length.toLocaleString()}`;
++  }
++  let mapCount = 0;
++  const short = (n) => (n < 1000 ? String(n) : `${(n / 1000).toFixed(1)}k`);
++  function paintScope() {
++    for (const b of document.querySelectorAll("#scope button")) {
++      const on = (b.dataset.scope === "focus") === state.focus;
++      b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on));
++      b.querySelector("small").textContent = b.dataset.scope === "all" ? short(all.length) : short(state.focus && !result.ranked ? mapCount : AD.focus(all).length);
++    }
++  }
++  function setFocusMode(on) {
++    if (state.focus === on) return;
++    state.focus = on; store.set("focus", on); haptic("keep");
++    return run({ fly: true }).then(() => atlasRefit());
++  }
++  if (AD.focus) {
++    const el = document.createElement("div"); el.id = "scope"; el.setAttribute("role", "group"); el.setAttribute("aria-label", "How much of the library to draw");
++    el.innerHTML = `<button type="button" data-scope="focus">Focus <small></small></button><button type="button" data-scope="all">All <small></small></button>`;
++    $(".brand").after(el);
++    el.addEventListener("click", (e) => { const b = e.target.closest("[data-scope]"); if (b) setFocusMode(b.dataset.scope === "focus"); });
++  }
+   q.addEventListener("input", () => { like = null; toList(); clearTimeout(debounce); debounce = setTimeout(() => run({ fly: true }), 180); });
+   q.addEventListener("focus", () => { warmModel(); if (!wide()) sheetTo("full"); });
+   q.addEventListener("blur", () => setSnap(snapFor(sh.target)));
+@@ -930,7 +967,7 @@ export async function createAtlasApp({ root = document.body, adapter: AD, base =
+     if (pr?.summaryHTML) html += pr.summaryHTML({ esc, tone, byId });
+     const sn = scope && !like && !state.q && A.graph.byId.get(scope);
+     if (sn) return paint(html + scopeHTML(sn, hits), scroll);
+-    const label = pr ? pr.name : like ? `Like “${esc(like.name)}”` : state.q ? `“${esc(state.q)}”` : state.facet ? esc(FACETS.find((f) => f.id === state.facet)?.name ?? "Filtered") : keepFn() || state.picksOnly ? "Filtered" : `Every ${NOUN[0]}`;
++    const label = pr ? pr.name : like ? `Like “${esc(like.name)}”` : state.q ? `“${esc(state.q)}”` : state.facet ? esc(FACETS.find((f) => f.id === state.facet)?.name ?? "Filtered") : keepFn() || state.picksOnly ? "Filtered" : state.focus ? "Focus · strongest signal" : `Every ${NOUN[0]}`;
+     html += `<div class="sum"><b>${label}</b><span>${hits.length.toLocaleString()} ${noun(hits.length)}${result.ranked ? (like ? " · similar" : qv ? " · semantic" : " · words") : ""}</span></div>`;
+     if (!state.q && !like) html += mineHTML();
+     const best = state.q && result.ranked && !like ? hits.slice(0, 6) : [];
+@@ -957,10 +994,12 @@ export async function createAtlasApp({ root = document.body, adapter: AD, base =
+   }
+   const GLIDE = [".card", ".mt .mb > i:not(.tg)"];
+   const painted = new Set();
++  let listHeader = "";
+   function paint(html, scroll) {
+     const key = state.view + "|" + (state.sel ?? ""), seen = painted.has(key); painted.add(key);
+     const same = !scroll && body.dataset.v === state.view, was = same && GLIDE.map((s) => [...body.querySelectorAll(s)].map((el) => el.style.cssText));
+-    body.innerHTML = html; body.dataset.v = state.view; body.classList.toggle("calm", same || seen);
++    const showHeader = state.view === "portfolio" || (state.view === "library" && !state.open);
++    body.innerHTML = (showHeader ? listHeader : "") + html; body.dataset.v = state.view; body.classList.toggle("calm", same || seen);
+     if (was) GLIDE.forEach((s, g) => { const els = [...body.querySelectorAll(s)]; if (els.length !== was[g].length) return;
+       const now = els.map((el) => el.style.cssText); els.forEach((el, i) => { el.style.cssText = was[g][i]; }); body.offsetWidth; els.forEach((el, i) => { el.style.cssText = now[i]; }); });
+     for (const el of body.querySelectorAll("[data-lane]")) el.hidden = state.lanesOff.has(el.dataset.lane);
+@@ -1082,7 +1121,7 @@ export async function createAtlasApp({ root = document.body, adapter: AD, base =
+   function reseed() { const t = byId.get(state.sel); simSeed = t?.id ?? null; sim = t ? nbr(t, all, 40) : []; }
+   $("#views").addEventListener("click", (e) => { const b = e.target.closest("[data-view]"); if (b && !b.disabled) { buzz(); setView(b.dataset.view); } });
+   { let x0 = null, y0 = 0; // swipe the body sideways to move between views
+-    body.addEventListener("touchstart", (e) => { heldGesture = false; if (e.target.closest("input, textarea, .ask, .pfw")) { x0 = null; return; } x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
++    body.addEventListener("touchstart", (e) => { heldGesture = false; if (e.target.closest("input, textarea, .ask, .pfw, [data-horizontal]")) { x0 = null; return; } x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+     body.addEventListener("touchend", (e) => { if (x0 === null || heldGesture) return; const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0; x0 = null; if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) setView(TABS[TABS.indexOf(state.view) + (dx < 0 ? 1 : -1)]); }, { passive: true }); }
+   const SOURCES = AD.sources ?? {};
+   const sourcesLine = () => { const n = {}; for (const t of all) n[t.src] = (n[t.src] ?? 0) + 1; return `Sources: ${Object.keys(n).map((k) => `${esc(SOURCES[k] ?? (k === "mine" ? "yours (this device)" : k))} ${n[k].toLocaleString()}`).join(" · ")}.${AD.sourcesNote ? " " + esc(AD.sourcesNote) : ""}`; };
+@@ -1122,11 +1161,59 @@ export async function createAtlasApp({ root = document.body, adapter: AD, base =
+   // the in-app href of another item (its pretty path where the host rewrites one, else #t=<id>). A { type: "ask" }
+   // section places the ask box; without one it follows the page's leading strip / status / callout sections.
+   // adapter.briefingKicker?(t) -> [words] and briefingSub?(t) -> text dress the header. Long bodies fold; tap to open.
++  // Keep both selections and reversals so the exported history replays exactly.
++  function feedbackHTML(t, tags) {
++    const selected = new Set();
++    const log = store.get("feedback", []);
++    if (Array.isArray(log)) for (const event of log) {
++      if (event?.node_id !== t.id) continue;
++      if (event.active) selected.add(event.tag); else selected.delete(event.tag);
++    }
++    return `<section class="feedback" aria-label="Feedback">
++      <div><h3>Feedback</h3><button data-export-feedback>Export feedback (JSONL)</button></div>
++      <div class="feedback-tags">${tags.map((tag) =>
++        `<button data-feedback="${esc(tag)}" aria-pressed="${selected.has(tag)}">${esc(tag)}</button>`).join("")}</div>
++    </section>`;
++  }
++  body.addEventListener("click", (e) => {
++    const button = e.target.closest("[data-feedback], [data-export-feedback]");
++    if (!button) return;
++    try {
++      const log = JSON.parse(localStorage.getItem(`${NS}-feedback`) ?? "[]");
++      if (!Array.isArray(log)) return toast("Couldn’t read saved feedback");
++      if (button.hasAttribute("data-export-feedback")) {
++        if (!log.length) return toast("No feedback saved yet");
++        const blob = new Blob(log.map((event) => JSON.stringify(event) + "\n"), { type: "application/x-ndjson" });
++        const a = document.createElement("a");
++        a.href = URL.createObjectURL(blob);
++        a.download = `${NS}-feedback.jsonl`;
++        a.click();
++        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
++        return;
++      }
++      const t = byId.get(state.sel), tag = button.dataset.feedback;
++      if (!t || !tag) return;
++      const active = button.getAttribute("aria-pressed") !== "true";
++      log.push({ timestamp: new Date().toISOString(), node_id: t.id, kind: t.kind, name: t.name,
++        state: t.state, next_action: t.next_action, tag, active });
++      store.set("feedback", log);
++      button.setAttribute("aria-pressed", String(active));
++      buzz();
++      // Keep the local export independent of network availability.
++      if (typeof fetch === "function") void fetch("/api/v1/feedback", {
++        method: "POST", headers: { "Content-Type": "application/json" }, keepalive: true,
++        body: JSON.stringify({ node_id: t.id, tag, action: active ? "add" : "remove", ts: log.at(-1).timestamp }),
++      }).catch(() => {});
++    } catch {
++      toast("Feedback unavailable. Check browser storage.");
++    }
++  });
++
+   function briefPageHTML(t) {
+     const c = tone(t), S = (AD.briefing(t, { esc, tone, byId, link: itemHref }) ?? []).filter(Boolean);
+     let at = S.findIndex((s) => s.type === "ask");
+     if (at < 0) { at = 0; while (at < S.length && ["strip", "status", "callout"].includes(S[at].type)) at++; }
+-    const parts = S.map((s) => (s.type === "ask" ? "" : sectionHTML(s)));
++    const parts = S.map((s) => (s.type === "ask" ? "" : s.type === "feedback" ? feedbackHTML(t, s.tags) : s.type === "html" ? s.html : sectionHTML(s)));
+     parts.splice(at, 0, askHTML(t));
+     const kick = AD.briefingKicker?.(t) ?? t.path.map((p) => p[1]);
+     const on = state.picks.has(t.id), aside = `<button class="ib sm heart${on ? " on" : ""}" data-act="pick" aria-label="${esc(on ? PICKS.on ?? "Picked" : PICKS.add ?? "Pick")}" aria-pressed="${on}">${ICON.heart}</button><button class="ib sm" data-act="share" aria-label="Share"><svg viewBox="0 0 20 20"><path d="M10 3v10M6 7l4-4 4 4M4 12v4h12v-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
+@@ -1148,15 +1235,23 @@ export async function createAtlasApp({ root = document.body, adapter: AD, base =
+   // Same filters as the map (chips, pins, search, lens). Tap a header to sort; tap a row to fly there and open it.
+   const PF = AD.portfolio ?? null;
+   state.pf = store.get("pf", null) ?? PF?.sort ?? null;
++  const PF_GROUP_INIT = 80, PF_GROUP_STEP = 200;
++  let pfGroupsCache = new Map();
+   const pfCell = (v, c, t) => (c.fmt ? c.fmt(v, t) : v == null ? "" : typeof v === "number" ? v.toLocaleString() : String(v));
+   function portfolioHTML() {
+     const items = result.hits.map((h) => h.t), cols = PF.columns;
+     const M = portfolioModel(items, { columns: cols, sort: state.pf, groupOf: grpOf, order: org.groups.map((G) => G.id), fmt: pfCell });
+-    const sc = cols.find((c) => c.id === M.sort?.col), label = like ? `Like “${esc(like.name)}”` : state.q ? `“${esc(state.q)}”` : keepFn() || state.picksOnly ? "Filtered" : `Every ${NOUN[0]}`;
++    const sc = cols.find((c) => c.id === M.sort?.col), label = like ? `Like “${esc(like.name)}”` : state.q ? `“${esc(state.q)}”` : keepFn() || state.picksOnly ? "Filtered" : state.focus ? "Focus · strongest signal" : `Every ${NOUN[0]}`;
+     const arrow = (c) => (M.sort?.col === c.id ? (M.sort.dir === "asc" ? "↑" : "↓") : "");
+     const th = (c, i) => `<th scope="col" class="${c.num ? "n" : ""}${i === 0 ? " pf0" : ""}" aria-sort="${M.sort?.col === c.id ? (M.sort.dir === "asc" ? "ascending" : "descending") : "none"}"><button data-pfsort="${esc(c.id)}">${esc(c.name)}<i>${arrow(c)}</i></button></th>`;
+     const row = (r) => `<tr class="pfr${state.sel === r.id ? " sel" : ""}" data-pf="${esc(r.id)}" tabindex="0" style="--c:${tone(r.t)}">${r.cells.map((v, i) => (i === 0 ? `<th scope="row" class="pf0"><i></i><b>${esc(v)}</b></th>` : `<td class="${cols[i].num ? "n" : ""}${cols[i].mono ? " m" : ""}">${esc(v)}</td>`)).join("")}</tr>`;
+-    const groups = M.groups.map((g) => { const G = grp(g.id); return `<tbody class="pfg" style="--c:${G?.night ?? "var(--ink)"}"><tr class="pfh"><th colspan="${cols.length}" scope="rowgroup"><span><i></i>${esc(G?.name ?? g.id)}<small>${g.n}</small></span></th></tr>${g.rows.map(row).join("")}</tbody>`; }).join("");
++    pfGroupsCache = new Map();
++    const groups = M.groups.map((g) => {
++      const G = grp(g.id), shown = g.rows.slice(0, PF_GROUP_INIT), rem = g.rows.length - shown.length;
++      if (rem > 0) pfGroupsCache.set(g.id, { rows: g.rows, offset: shown.length, cols, row });
++      const moreRow = rem > 0 ? `<tr class="pfr pfmore"><td colspan="${cols.length}"><button type="button" data-pfmore="${esc(g.id)}" style="width:100%;padding:10px;background:none;border:0;color:var(--acc);cursor:pointer;font:inherit">Show more (${rem.toLocaleString()} remaining)</button></td></tr>` : "";
++      return `<tbody class="pfg" style="--c:${G?.night ?? "var(--ink)"}"><tr class="pfh"><th colspan="${cols.length}" scope="rowgroup"><span><i></i>${esc(G?.name ?? g.id)}<small>${g.n}</small></span></th></tr>${shown.map(row).join("")}${moreRow}</tbody>`;
++    }).join("");
+     return `<div class="sum pfsum"><b>${label}</b><span>${M.total.toLocaleString()} ${noun(M.total)} · ${M.groups.length} ${esc((LENSES.find((L) => L.id === state.lens)?.name ?? "").toLowerCase())} groups${sc ? ` · by ${esc(sc.name.toLowerCase())} ${arrow(sc)}` : ""}</span></div>
+       ${ASK?.global ? `<button class="pfask" data-view-go="ask"><b>${esc(ASK.global.cta ?? `Ask about all ${NOUN[1]}`)}</b><small>${esc(ASK.global.ctaSub ?? "answers from the data, with sources")}</small><i>→</i></button>` : ""}
+       ${M.total ? `<div class="pfw"><table class="pft"><thead><tr>${cols.map(th).join("")}</tr></thead>${groups}</table></div>` : `<div class="empty">Nothing matches. Try fewer filters${state.q ? " or other words" : ""}.</div>`}
+@@ -1164,6 +1259,18 @@ export async function createAtlasApp({ root = document.body, adapter: AD, base =
+   }
+   const openRow = (id) => { buzz(); select(id, { fly: true, view: "track" }); if (!wide()) sheetTo("full"); };
+   body.addEventListener("click", (e) => {
++    const pm = e.target.closest("[data-pfmore]"); if (pm) {
++      const entry = pfGroupsCache.get(pm.dataset.pfmore);
++      if (entry) {
++        const next = entry.rows.slice(entry.offset, entry.offset + PF_GROUP_STEP);
++        entry.offset += next.length;
++        const rem = entry.rows.length - entry.offset;
++        const tr = pm.closest("tr");
++        const moreRow = rem > 0 ? `<tr class="pfr pfmore"><td colspan="${entry.cols.length}"><button type="button" data-pfmore="${esc(pm.dataset.pfmore)}" style="width:100%;padding:10px;background:none;border:0;color:var(--acc);cursor:pointer;font:inherit">Show more (${rem.toLocaleString()} remaining)</button></td></tr>` : "";
++        tr.outerHTML = next.map(entry.row).join("") + moreRow;
++      }
++      return;
++    }
+     const s = e.target.closest("[data-pfsort]"); if (s) { const c = PF.columns.find((x) => x.id === s.dataset.pfsort); if (!c) return; buzz(); state.pf = nextSort(state.pf, c); store.set("pf", state.pf); const st = body.scrollTop, sl = body.querySelector(".pfw")?.scrollLeft ?? 0; renderBody(false); body.scrollTop = st; const w = body.querySelector(".pfw"); if (w) w.scrollLeft = sl; return; }
+     const r = e.target.closest("[data-pf]"); if (r) return openRow(r.dataset.pf);
+     const g = e.target.closest("[data-view-go]"); if (g) { buzz(); return setView(g.dataset.viewGo); }
+@@ -1353,10 +1460,11 @@ export async function createAtlasApp({ root = document.body, adapter: AD, base =
+     const top = n.parent?.level === 2 ? n.parent.parent : n.parent, F = grp(n.top);
+     const path = [top?.name, n.level === 3 ? n.parent.name : null].filter(Boolean).map(esc).join(" · ");
+     const kids = n.level === 2 && n.children.length > 1 ? `<em class="subs scopes">${n.children.map((c) => `<span data-scope="${esc(c.id)}" style="--t:${tinted(n.top, c.tint)}"><i></i>${esc(c.name)}</span>`).join("")}</em>` : "";
++    const cap = 120, shown = rows.slice(0, cap), rem = rows.length - shown.length;
+     return `<div class="bhead scope" style="--c:${F?.night ?? "var(--ink)"}"><button class="bback" data-scope="${esc(n.parent?.id ?? "root")}" aria-label="Back to ${esc(n.parent?.name ?? "everything")}">‹ ${esc(n.parent?.name ?? `Every ${NOUN[0]}`)}</button>
+-      <h2>${esc(n.name)}</h2><p>${path ? `${path} · ` : ""}${rows.length} ${noun(rows.length)}</p>${kids}</div>
++      <h2>${esc(n.name)}</h2><p>${path ? `${path} · ` : ""}${rows.length.toLocaleString()} ${noun(rows.length)}${rem > 0 ? ` (showing top ${cap})` : ""}</p>${kids}</div>
+       <section class="grp scoped" data-scope-id="${esc(n.id)}" style="--c:${F?.night ?? "var(--ink)"}">
+-      ${rows.length ? rows.map((t, i) => rowHTML(t, i)).join("") : `<div class="empty">No ${esc(n.name)} ${NOUN[1]} match these filters.</div>`}</section>`;
++      ${shown.length ? shown.map((t, i) => rowHTML(t, i)).join("") : `<div class="empty">No ${esc(n.name)} ${NOUN[1]} match these filters.</div>`}</section>`;
+   }
+   function scrollToGroup(gid) { if (state.view !== "library") setView("library", false); const g = body.querySelector(`.grp[data-g="${CSS.escape(gid)}"]`); if (g) { if (!wide() && sh.target === "peek") sheetTo("half"); body.scrollTo({ top: g.offsetTop - 8, behavior: reduced ? "auto" : "smooth" }); } }
+ 
+@@ -1380,7 +1488,10 @@ export async function createAtlasApp({ root = document.body, adapter: AD, base =
+     const more = e.target.closest("[data-more]"); if (more) { rowN = 0; const rest = result.hits.filter((x) => grpOf(x.t) === more.dataset.more && !bestIds.has(x.t.id)).slice(result.ranked ? 40 : state.libMode === "grid" ? 48 : 30); more.outerHTML = state.libMode === "grid" && AD.thumbHTML ? `<div class="libgrid">${rest.map((x, i) => rowHTML(x.t, i)).join("")}</div>` : rest.map((x, i) => rowHTML(x.t, i)).join(""); return; }
+     const mn = e.target.closest("[data-mine]"); if (mn) { buzz(); return importMenu(); }
+     const mp = e.target.closest("[data-mpl]"); if (mp) { buzz(); return playMine(mp.dataset.mpl); }
+-    const goId = e.target.closest("[data-go]"); if (goId && byId.has(goId.dataset.go)) { buzz(); return select(goId.dataset.go, { fly: true, view: "track" }); }
++    const goId = e.target.closest("[data-go]"); if (goId && byId.has(goId.dataset.go)) {
++      if (goId.closest("[data-horizontal]")) return openRow(goId.dataset.go);
++      buzz(); return select(goId.dataset.go, { fly: true, view: "track" });
++    }
+     const ph = e.target.closest("[data-plheart]"); if (ph) { e.stopPropagation(); buzz(); const p = social.room.playlists.find((x) => x.id === ph.dataset.plheart); return p && social.likePlaylist(p.id, !p.liked); }
+     const pp = e.target.closest("[data-plplay]"); if (pp) { buzz(); return playPlaylist(pp.dataset.plplay); }
+     const px = e.target.closest("[data-plx]"); if (px) { buzz(); await social.unpublish(px.dataset.plx).catch(() => {}); return toast("List unpublished"); }
+@@ -1461,7 +1572,9 @@ export async function createAtlasApp({ root = document.body, adapter: AD, base =
+     const t = byId.get(id); if (!t) return;
+     if (!tuned && tune && id !== state.sel) tune = null;
+     const changed = state.sel !== id;
+-    state.sel = id; A.focusId = id;
++    state.sel = id;
++    if (org && !A.graph.byId.has(id)) drawMap();
++    A.focusId = id;
+     if (from === "library" || from === "similar") { state.queue = from; state.radio = null; state.plist = null; }
+     else if (from === null && view) state.queue = "library";
+     if (view) state.view = lastView = view;
+@@ -1776,7 +1889,7 @@ export async function createAtlasApp({ root = document.body, adapter: AD, base =
+ 
+   measureGeo(); sheetPointer();
+   setTheme(state.theme);
+-  sh.y = innerHeight; sheetTo("peek");
++  sh.y = innerHeight; sheetTo(PF?.listHeaderHTML && wide() ? "half" : "peek");
+   const cat = typeof AD.data === "function"
+     ? await AD.data({ base, root })
+     : await fetch(new URL(AD.data ?? "data/atlas.json", new URL(base, document.baseURI)).href).then((r) => { if (!r.ok) throw new Error(`${AD.data} ${r.status}`); return r.json(); }).catch((e) => { body.innerHTML = `<div class="empty">Could not load the data (${esc(e.message)}).</div>`; throw e; });
+@@ -1786,6 +1899,7 @@ export async function createAtlasApp({ root = document.body, adapter: AD, base =
+   const dim = cat.dim ?? DIM;
+   share = await fetch(new URL("share.json", new URL(base, document.baseURI)).href).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+   all = cat.items.map((t) => prepHay(t, hayFn));
++  listHeader = PF?.listHeaderHTML?.(all, { esc }) ?? "";
+   // Vectors for every item (a static build) or for the leading ones only (a host that merges live records after the
+   // embedded ones); items without one are embedded in the browser once the model loads (adapter.embedMissing !== false).
+   hasVectors = attachVectors(all, vecBuf, dim) > 0;
+@@ -1823,7 +1937,7 @@ export async function createAtlasApp({ root = document.body, adapter: AD, base =
+     A.destroy();
+     if (window.__atlas === api) delete window.__atlas;
+   }
+-  const api = { A, state, adapter: AD, get all() { return all; }, get result() { return result; }, audio, select, run, setView, setLens, setLayout, setTheme, setFacet, setProject, toggleDissect, clearDissect, openLightbox, setLibMode, openSort, closeSort, setMenuPanel, sheetTo, modelReady, addMine, startRadio, toggleLane, destroy };
++  const api = { A, state, adapter: AD, get all() { return all; }, get result() { return result; }, audio, select, run, setView, setLens, setFocusMode, setLayout, setTheme, setFacet, setProject, toggleDissect, clearDissect, openLightbox, setLibMode, openSort, closeSort, setMenuPanel, sheetTo, modelReady, addMine, startRadio, toggleLane, destroy };
+   window.__atlas = api;
+   return api;
+ }
+diff --git a/src/core/surface.js b/src/core/surface.js
+index 8489f8b..6e622a9 100644
+--- a/src/core/surface.js
++++ b/src/core/surface.js
+@@ -63,7 +63,7 @@ export const ADAPTER_CONTRACT = Object.freeze({
+     "lenses", "radius", "tints", "layout", "meters", "meterHint", "scorers", "similarFallback",
+     "similarLegend", "hay", "expansions", "browse", "browseGroups", "defaultLibMode", "pins",
+     "picks", "facets", "facetLabel", "projects", "activity", "sources", "sourcesNote", "groupNote",
+-    "media", "noMedia", "tempo", "panel", "pretty", "home", "api", "tabs", "views", "emptyTitle",
++    "focus", "media", "noMedia", "tempo", "panel", "pretty", "home", "api", "tabs", "views", "emptyTitle",
+     "tapHint", "idleHint", "teaseLabel", "fullscreenHint", "searchPlaceholder", "motionLabel",
+     "ariaMap", "lineage", "itemLinks",
+   ]),
+diff --git a/src/render/atlas.js b/src/render/atlas.js
+index f7de3d6..e81c585 100644
+--- a/src/render/atlas.js
++++ b/src/render/atlas.js
+@@ -298,7 +298,7 @@ export function createAtlas({ canvas, region, onTap, onSecondaryTap, onHover, on
+       if (g.bounds) { x0 = g.bounds.x0 - 28; y0 = g.bounds.y0 - 28; x1 = g.bounds.x1 + 28; y1 = g.bounds.y1 + 28; }
+       else { const o = g.outer + 30; x0 = y0 = -o; x1 = y1 = o; }
+     }
+-    const r = R(), s = clamp(Math.min((r.w * pad) / Math.max(1, x1 - x0), (r.h * pad) / Math.max(1, y1 - y0)), 0.05, max);
++    const r = R(), s = clamp(Math.min((r.w * pad) / Math.max(1, x1 - x0), (r.h * pad) / Math.max(1, y1 - y0)), 0.004, max);
+     return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, s };
+   }
+   const subtree = (n, out = []) => { out.push(n.id); n.children.forEach((c) => subtree(c, out)); return out; };
+@@ -414,7 +414,7 @@ export function createAtlas({ canvas, region, onTap, onSecondaryTap, onHover, on
+     if (hold) { const p = local(e); if (Math.hypot(p.x - hold.lx, p.y - hold.ly) > 6) dropHold(); else if (e.pointerType !== "mouse" && hold.p0 > 0 && e.pressure - hold.p0 > FORCE) { clearTimeout(hold.t); fireHold(); return; } }
+     if (pinch && pts.size >= 2) {
+       const [a, b] = [...pts.values()], m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, { cx, cy } = centre();
+-      cam.s = clamp(pinch.s * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d, 0.05, 12);
++      cam.s = clamp(pinch.s * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d, 0.004, 12);
+       cam.x = pinch.w.x - (m.x - cx) / cam.s; cam.y = pinch.w.y - (m.y - cy) / cam.s; // pinch point stays under the fingers
+       detent(); feelEdge(); kick(); onCamera?.(); return;
+     }
+@@ -441,7 +441,7 @@ export function createAtlas({ canvas, region, onTap, onSecondaryTap, onHover, on
+       const now = performance.now();
+       if (now - lastTap < 280) { // double tap: zoom in around the finger
+         const w = toWorld(p.x, p.y); lastTap = 0;
+-        const s = clamp(cam.s * 2.2, 0.05, 12), { cx, cy } = centre();
++        const s = clamp(cam.s * 2.2, 0.004, 12), { cx, cy } = centre();
+         flyTo({ x: w.x - (p.x - cx) / s, y: w.y - (p.y - cy) / s, s }, 420);
+       } else { lastTap = now; const k = onLayer && ringAt(p.x, p.y); if (k) onLayer(k); else { const h = hit(p.x, p.y); if (e.shiftKey && onSecondaryTap && h) onSecondaryTap(h, e); else onTap?.(h); } }
+     }
+@@ -451,7 +451,7 @@ export function createAtlas({ canvas, region, onTap, onSecondaryTap, onHover, on
+   canvas.addEventListener("wheel", (e) => {
+     e.preventDefault(); tween = null; vel = null;
+     const p = local(e), w = toWorld(p.x, p.y), { cx, cy } = centre();
+-    cam.s = clamp(cam.s * Math.exp(-e.deltaY * 0.0016), 0.05, 12);
++    cam.s = clamp(cam.s * Math.exp(-e.deltaY * 0.0016), 0.004, 12);
+     cam.x = w.x - (p.x - cx) / cam.s; cam.y = w.y - (p.y - cy) / cam.s; detent(); kick(); onCamera?.();
+   }, { passive: false, ...(sig ?? {}) });
+   canvas.addEventListener("contextmenu", (e) => e.preventDefault(), sig); // a long press is ours, not the browser's
+@@ -509,7 +509,7 @@ export function createAtlas({ canvas, region, onTap, onSecondaryTap, onHover, on
+     }
+     // The map is the room above the sheet, one body with it (M6): as the sheet rises the map shrinks in the
+     // same frame, about the free region's centre, by the side that limits a fit (the width on a phone at rest).
+-    { const r = R(), fit = Math.min(r.w, r.h); if (lastFit && Math.abs(fit - lastFit) > 0.5 && !tween && !pinch) { cam.s = clamp(cam.s * fit / lastFit, 0.015, 12); /* below the pinch floor: a 140 px map still holds the whole map */ busy = true; onCamera?.(); } lastFit = fit; }
++    { const r = R(), fit = Math.min(r.w, r.h); if (lastFit && Math.abs(fit - lastFit) > 0.5 && !tween && !pinch) { cam.s = clamp(cam.s * fit / lastFit, 0.002, 12); /* below the pinch floor: a 140 px map still holds the whole map */ busy = true; onCamera?.(); } lastFit = fit; }
+     const kA = 1 - Math.exp(-dt / 110), kP = 1 - Math.exp(-dt / 150);
+     for (const n of g.byId.values()) {
+       const t = n.target ?? 1;
+@@ -1007,10 +1007,19 @@ export function createAtlas({ canvas, region, onTap, onSecondaryTap, onHover, on
+   const restLive = () => !!activity && motion && !reduced && !(playing && !playing.paused) && fe < 0.05;
+   function drawRest(P, s) {
+     const now = performance.now(), px = 1 / s;
++    if (!g._restLeaves) {
++      const scored = [];
++      for (const n of g.leaves) {
++        const a = n.act ??= +activity(n.t) || 0;
++        if (a >= 0.2) scored.push(n);
++      }
++      scored.sort((u, v) => (v.act || 0) - (u.act || 0));
++      g._restLeaves = scored.slice(0, 60);
++    }
+     ctx.lineWidth = 1.4 * px;
+-    for (const n of g.leaves) {
++    for (const n of g._restLeaves) {
+       if ((n.al ?? 1) < 0.5) continue;
+-      const a = n.act ??= +activity(n.t) || 0; if (a < 0.05) continue;
++      const a = n.act || 0;
+       const ph = (now / 2800 + (n.seed ??= seedOf(n.id))) % 1, k = 1 - ph;
+       ctx.globalAlpha = 0.55 * a * k * k; ctx.strokeStyle = colN(n);
+       ctx.beginPath(); ctx.arc(n.vx, n.vy, Math.max(DOT, 2 * px) + ph * (5 + 7 * a) * px, 0, TAU); ctx.stroke(); // a pulse of at most ~12 screen px, at any zoom
