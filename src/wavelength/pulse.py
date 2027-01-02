@@ -73,15 +73,18 @@ def pulse_items(conn: sqlite3.Connection, limit: int = 30) -> list[dict[str, Any
     items = []
     for r in rows:
         stored, summary = json.loads(r["active_repos_json"]), r["summary"]
-        repos = graph.valid_repos(stored)
+        # The cache may hold repos from other platforms, so only entries with GitHub evidence are shown.
+        verified = graph.pulse_repos(conn, r["handle"])
+        known = {repo.lower() for repo in verified}
+        repos = [x for x in graph.valid_repos(stored) if x.lower() in known]
         # A derived summary written from a bad repo list is derived again.
         if repos != stored and summary.startswith("GitHub: "):
             summary = ""
-        if not repos or not summary:
+        repos = repos or verified[:10]
+        if not summary:
             eid = graph.find_entity(conn, "github", r["handle"])
             if eid is not None:
-                repos = repos or graph.entity_repos(conn, eid, include_pulse=False)
-                summary = summary or graph.github_activity_summary(conn, eid, repos)
+                summary = graph.github_activity_summary(conn, eid, repos)
         items.append({"handle": r["handle"], "label": r["label"], "score": r["score"], "active_repos": repos,
                       "recent_commits": r["recent_commits"], "summary": summary})
     return items

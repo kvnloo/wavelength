@@ -159,6 +159,44 @@ def _merge_repo_policy_topics(
     return non_policy, best_tier
 
 
+def _consolidate_repo_intel(conn: sqlite3.Connection) -> None:
+    """Fold case variants in ``repo_intel`` into one row, keeping the strictest policy. Caller owns the txn.
+
+    Each variant's tier includes what its own description says, so dropping a description loses no block.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for r in conn.execute(
+        "SELECT repo, stars, language, description, topics_json, updated_at FROM repo_intel "
+        "ORDER BY updated_at DESC, repo"
+    ).fetchall():
+        groups.setdefault(str(r["repo"]).lower(), []).append(dict(r))
+    for key, rows in groups.items():
+        if len(rows) == 1:
+            continue
+        topics: list[str] = []
+        ranked: list[tuple[int, str]] = []
+        for row in rows:
+            own, tier = _merge_repo_policy_topics(_parse_json_list(row["topics_json"]), None)
+            effective = _effective_repo_policy_tier(tier, row["description"])
+            topics, _ = _merge_repo_policy_topics(topics + own, effective)
+            rank = REPO_POLICY_SEVERITY.get(effective, 1) if effective else -1
+            ranked.append((rank, row["description"]))
+        described = [x for x in ranked if x[1]]
+        conn.execute("DELETE FROM repo_intel WHERE LOWER(repo)=?", (key,))
+        conn.execute(
+            "INSERT INTO repo_intel(repo, stars, language, description, topics_json, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                rows[0]["repo"],
+                max(int(r["stars"] or 0) for r in rows),
+                next((r["language"] for r in rows if r["language"]), ""),
+                max(described, key=lambda x: x[0])[1] if described else "",
+                json.dumps(topics),
+                rows[0]["updated_at"],
+            ),
+        )
+
+
 def _sanitize_list(items: list[str], counters: dict[str, int]) -> list[str]:
     out: list[str] = []
     for item in items:
@@ -338,6 +376,12 @@ def sync_from_z0id(
         prior_awaiting: set[int] = {
             int(r[0]) for r in conn.execute("SELECT entity_id FROM targets WHERE state='AWAITING_RECIP'")
         }
+        prior_targets: set[int] = {int(r[0]) for r in conn.execute("SELECT entity_id FROM targets")}
+        anchored_eids: set[int] = set()
+        ledger_eids: set[int] = set()
+        source_awaiting_eids: set[int] = set()
+        deferred_holds: list[tuple[int, str, str, str | None]] = []
+        source_private: dict[str, bool] = {}
         prior_outbound: dict[int, str] = {
             int(r[0]): graph.latest_outbound_ts(conn, int(r[0]))
             for r in conn.execute("SELECT DISTINCT entity_id FROM touches")
@@ -348,6 +392,8 @@ def sync_from_z0id(
         synced_policy_repos: set[str] = set()
         nexus_desc_repos: set[str] = set()
         nexus_open_tier_repos: set[str] = set()
+        with conn:
+            _consolidate_repo_intel(conn)
         for r in conn.execute("SELECT repo, topics_json FROM repo_intel").fetchall():
             rk = str(r[0]).lower()
             repo_canonical[rk] = str(r[0])
@@ -390,8 +436,11 @@ def sync_from_z0id(
             if drop in dm_touched_eids:
                 dm_touched_eids.discard(drop)
                 dm_touched_eids.add(keep)
-            if drop in prior_awaiting:
-                prior_awaiting.add(keep)
+            for ids in (prior_awaiting, prior_targets, anchored_eids, ledger_eids, source_awaiting_eids):
+                if drop in ids:
+                    ids.add(keep)
+                    ids.discard(drop)
+            deferred_holds[:] = [(keep if h[0] == drop else h[0], *h[1:]) for h in deferred_holds]
             if drop in prior_outbound:
                 prior_outbound[keep] = max(prior_outbound.pop(drop), prior_outbound.get(keep, ""))
             if drop in targets_awaiting_eids:
@@ -443,7 +492,7 @@ def sync_from_z0id(
             cur_state = existing_t["state"]
             cur_ts = graph.norm_iso_ts(existing_t["state_changed_at"]) or existing_t["state_changed_at"]
             # A reply clears a hold when it follows the outreach, not the sync that recorded the hold.
-            hold_ts = graph.awaiting_since(conn, eid, cur_ts, before=now) if cur_state == "AWAITING_RECIP" else cur_ts
+            hold_ts = graph.awaiting_since(conn, eid, cur_ts) if cur_state == "AWAITING_RECIP" else cur_ts
             cur_cd = graph.norm_iso_ts(existing_t["cooldown_until"]) or (existing_t["cooldown_until"] or "")
             new_cd = graph.norm_iso_ts(cooldown) or (cooldown or "")
             merged_cd = max((c for c in (cur_cd, new_cd) if c), default=None)
@@ -501,6 +550,8 @@ def sync_from_z0id(
                 final_ts = explicit_ts
             else:
                 final_ts = existing_t["state_changed_at"]
+            if cur_state == "AWAITING_RECIP" and final_state != cur_state:
+                graph.spend_hold(conn, eid, hold_ts)
             conn.execute(
                 "UPDATE targets SET state=?, state_changed_at=?, cooldown_until=?, note=? "
                 "WHERE entity_id=?",
@@ -531,7 +582,7 @@ def sync_from_z0id(
                 parts.append(f"flags={','.join(sorted(set(flags)))}")
             summary, _ = sanitize_public_text(" ".join(parts), max_len=graph.SUMMARY_MAX)
             direction = "in" if r_cnt > 0 else "out"
-            occ = norm_last or now
+            occ = norm_last  # empty when the source has no date: never invent one
             safe_u = _safe_url(url)
             conn.execute(
                 "INSERT INTO touches(entity_id, channel, direction, kind, summary, url, occurred_at) "
@@ -562,7 +613,7 @@ def sync_from_z0id(
             ch_clean = raw_ch if _SAFE_TOKEN_RE.fullmatch(raw_ch) else "other"
             kind_clean = raw_kind if _SAFE_TOKEN_RE.fullmatch(raw_kind) else "event"
             norm_occ = graph.norm_iso_ts(occurred_at)
-            occ = norm_occ or now
+            occ = norm_occ  # empty when the source has no date: never invent one
             safe_u = _safe_url(url)
             clean_s, s_ch = sanitize_public_text(summary, max_len=graph.SUMMARY_MAX)
             if s_ch:
@@ -673,23 +724,41 @@ def sync_from_z0id(
                         (owner_id, eid, warm_edge_kind),
                     )
 
+        def _apply_source_holds() -> None:
+            """Apply ledger awaiting flags once the touches are in, unless the flag is a spent hold."""
+            for eid, base_state, note, cooldown in deferred_holds:
+                spent = graph.spent_hold(conn, eid)
+                fresh = not spent or graph.latest_outbound_ts(conn, eid) > spent
+                _apply_target_state(eid, "AWAITING_RECIP" if fresh else base_state, note, cooldown=cooldown)
+            for eid in ledger_eids - source_awaiting_eids:
+                graph.forget_spent_hold(conn, eid)
+
         def _anchor_awaiting_timers() -> None:
             """Date AWAITING_RECIP holds from the real outreach. Run only once its touches are imported.
 
-            Stamps move back to the outbound touch, and forward only when the stored hold has run out and
-            you have reached out again since.
+            A new hold on someone already on file only takes outreach that can still be answered; older
+            history belongs to an earlier thread. On a first import the history is the evidence. A running
+            hold moves back to its outreach, and forward only once it has run out and you reached out again.
+            The result is the hold floor, so later or merged history cannot backdate it.
             """
             held = conn.execute(
                 "SELECT entity_id, state_changed_at FROM targets WHERE state='AWAITING_RECIP'"
             ).fetchall()
             for row in held:
                 eid, stored = row["entity_id"], row["state_changed_at"]
-                if eid not in prior_awaiting:
-                    graph.close_earlier_outreach(conn, eid, prior_outbound.get(eid, ""))
-                latest = graph.latest_outbound_ts(conn, eid, before=now)
-                ran_out = graph._days_since(stored, now_iso=now) > graph.AWAITING_TIMEOUT_DAYS
-                since = latest if latest and ran_out and latest > stored else graph.awaiting_since(
-                    conn, eid, stored, before=now)
+                if eid not in prior_awaiting and eid not in anchored_eids:
+                    latest = graph.latest_outbound_ts(conn, eid, floored=False)
+                    known = eid in prior_targets or bool(prior_outbound.get(eid))
+                    matched = latest and (not known or graph.reply_window_open(latest, now_iso=now))
+                    since = latest if matched else stored
+                else:
+                    latest = graph.latest_outbound_ts(conn, eid)
+                    ran_out = not graph.reply_window_open(stored, now_iso=now)
+                    since = latest if latest and ran_out and latest > stored else graph.awaiting_since(
+                        conn, eid, stored)
+                anchored_eids.add(eid)
+                since = min(since, now)  # a future-dated source touch is not outreach yet
+                graph.set_hold_floor(conn, eid, since)
                 if since != stored:
                     conn.execute("UPDATE targets SET state_changed_at=? WHERE entity_id=?", (since, eid))
 
@@ -701,9 +770,8 @@ def sync_from_z0id(
                     stored = json.loads(row["active_repos_json"])
                 except ValueError:
                     stored = []
-                kept = graph.valid_repos(stored)
-                derived = graph.entity_repos(conn, eid, include_pulse=False) if eid is not None else []
-                repos = derived or kept
+                # Rebuilt from GitHub evidence only; nothing cached is carried forward.
+                repos = graph.pulse_repos(conn, row["handle"])[:10]
                 if repos != stored:
                     conn.execute(
                         "UPDATE dev_pulse SET active_repos_json=? WHERE handle=?", (json.dumps(repos), row["handle"])
@@ -714,7 +782,7 @@ def sync_from_z0id(
                     text, _ = sanitize_public_text(
                         graph.github_activity_summary(conn, eid, repos), max_len=graph.SUMMARY_MAX
                     )
-                elif is_derived and kept != stored:
+                elif is_derived and repos != stored:
                     text = ""
                 else:
                     continue
@@ -1326,6 +1394,10 @@ def sync_from_z0id(
                             continue
 
                     awaiting = int(row["awaiting_recip"] or 0) == 1
+                    base_state = "UNTOUCHED" if mapped_state == "AWAITING_RECIP" else mapped_state
+                    ledger_eids.add(eid)
+                    if awaiting or mapped_state == "AWAITING_RECIP":
+                        source_awaiting_eids.add(eid)
                     if awaiting and mapped_state not in ("DO_NOT_CONTACT", "COOLDOWN_30D"):
                         mapped_state = "AWAITING_RECIP"
                     if mapped_state == "AWAITING_RECIP":
@@ -1336,12 +1408,10 @@ def sync_from_z0id(
                     cooldown = graph.norm_iso_ts(raw_cd) or None
                     if raw_cd and cooldown is None:
                         counters["redacted_fields"] += 1
-                    _apply_target_state(
-                        eid,
-                        mapped_state,
-                        str(row["notes"] or ""),
-                        cooldown=cooldown,
-                    )
+                    if mapped_state == "AWAITING_RECIP":
+                        deferred_holds.append((eid, base_state, str(row["notes"] or ""), cooldown))
+                    else:
+                        _apply_target_state(eid, mapped_state, str(row["notes"] or ""), cooldown=cooldown)
                     counters["targets_synced"] += 1
 
             # Authoritative owner resolution: env var wins, else ledger tier=owner, else clear stale cache
@@ -1398,9 +1468,10 @@ def sync_from_z0id(
                     if "policy_tier" in ri_cols
                     else ("ai_policy" if "ai_policy" in ri_cols else "''")
                 )
+                private_col = "private" if "private" in ri_cols else "NULL"
                 for row in src.execute(
-                    f"SELECT repo, stars, {lang_col} AS lang, {desc_col} AS descr, {tier_col} AS policy_tier "
-                    "FROM repo_intel"
+                    f"SELECT repo, stars, {lang_col} AS lang, {desc_col} AS descr, {tier_col} AS policy_tier, "
+                    f"{private_col} AS private FROM repo_intel"
                 ).fetchall():
                     repo_clean, r_ch = sanitize_public_text(str(row["repo"] or ""), max_len=120)
                     if r_ch:
@@ -1408,6 +1479,8 @@ def sync_from_z0id(
                     if not repo_clean:
                         continue
                     rk = repo_clean.lower()
+                    if row["private"] is not None:
+                        source_private[rk] = source_private.get(rk, False) or bool(int(row["private"]))
                     canonical_repo = repo_canonical.setdefault(rk, repo_clean)
                     lang_clean, _ = sanitize_public_text(str(row["lang"] or ""), max_len=40)
                     raw_descr = str(row["descr"] or "")
@@ -1467,6 +1540,9 @@ def sync_from_z0id(
                         repo_clean.lower(),
                         {"repo": repo_clean, "rules": [], "bans": [], "archetypes": [], "max_open": None},
                     )
+                    if d.get("private") is not None:
+                        rk = repo_clean.lower()
+                        source_private[rk] = source_private.get(rk, False) or bool(int(d["private"]))
                     book["rules"] += _sanitize_list(
                         _parse_json_list(d.get("green_patterns_json"))
                         + _parse_json_list(d.get("preflight_gates_json"))
@@ -1489,32 +1565,26 @@ def sync_from_z0id(
 
                 for rk, book in source_books.items():
                     repo_name = repo_canonical.setdefault(rk, book["repo"])
-                    playbooks.normalize_repo_case(conn, repo_name, casing=repo_name)
-                    bans = book["bans"]
-                    prior = conn.execute("SELECT bans_json FROM repo_playbooks WHERE repo=?", (repo_name,)).fetchone()
-                    if prior is not None:
-                        # A policy block must survive a re-sync that does not know about it.
-                        bans = playbooks.policy_bans(prior["bans_json"]) + bans
-                    conn.execute(
-                        "INSERT INTO repo_playbooks"
-                        "(repo, max_open_prs, default_branch, rules_json, bans_json, "
-                        "reviewers_json, sections_json, source_url, updated_at) "
-                        "VALUES (?, ?, 'main', ?, ?, '[]', ?, ?, ?) "
-                        "ON CONFLICT(repo) DO UPDATE SET "
-                        "max_open_prs=COALESCE(excluded.max_open_prs, repo_playbooks.max_open_prs), "
-                        "rules_json=excluded.rules_json, bans_json=excluded.bans_json, "
-                        "sections_json=excluded.sections_json, updated_at=excluded.updated_at",
-                        (
-                            repo_name,
-                            book["max_open"],
-                            json.dumps(list(dict.fromkeys(book["rules"]))),
-                            json.dumps(list(dict.fromkeys(bans))),
-                            json.dumps([{"archetype": a} for a in dict.fromkeys(book["archetypes"])]),
-                            f"https://github.com/{quote(repo_name, safe='/')}",
-                            now,
-                        ),
+                    playbooks.store_source_playbook(
+                        conn,
+                        repo_name,
+                        max_open_prs=book["max_open"],
+                        rules=book["rules"],
+                        bans=list(dict.fromkeys(book["bans"])),
+                        archetypes=list(dict.fromkeys(book["archetypes"])),
+                        source_url=f"https://github.com/{quote(repo_name, safe='/')}",
+                        updated_at=now,
                     )
                     counters["playbooks_synced"] += 1
+
+            for rk, is_private in source_private.items():
+                if is_private:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, '1')",
+                        (playbooks.SOURCE_PRIVATE_KEY + rk,),
+                    )
+                else:
+                    conn.execute("DELETE FROM schema_meta WHERE key=?", (playbooks.SOURCE_PRIVATE_KEY + rk,))
 
             # 8. Early repo radar
             if "early_repo_radar" in src_tables:
@@ -2156,6 +2226,7 @@ def sync_from_z0id(
 
             # Reconcile DM-derived target states once across all channels (100% order-independent)
             _flush_pending_dm_channels()
+            _apply_source_holds()
             _anchor_awaiting_timers()  # before reconcile, so a reply is compared with the outreach date
             _reconcile_dm_targets()
             _anchor_awaiting_timers()  # holds that reconcile created from DM history

@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from wavelength import commons, graph
+from wavelength import commons, graph, playbooks
 from wavelength.db import connect, init_db
 
 
@@ -15,7 +15,24 @@ def test_export_is_public_only(seeded):
     assert "carol_ml" in text
 
 
+def _confirm_public(conn) -> None:
+    """The demo playbook is exportable only once GitHub has said the repo is public."""
+    playbooks.store_playbook(
+        conn, "acme-labs/widget", 2, "main", ["Run the test suite before opening a PR."],
+        ["generated boilerplate"], ["bob-builds"], ["Testing"],
+        "https://github.com/acme-labs/widget/blob/main/CONTRIBUTING.md", public=True)
+
+
+def test_export_needs_affirmative_public_visibility(seeded):
+    assert commons.export_commons(seeded)["playbooks"] == []
+    _confirm_public(seeded)
+    book = commons.export_commons(seeded)["playbooks"][0]
+    assert book["repo"] == "acme-labs/widget" and book["sections"] == ["Testing"]
+    assert book["bans"] == ["generated boilerplate"]
+
+
 def test_roundtrip_caps_and_does_not_reexport(seeded, tmp_path):
+    _confirm_public(seeded)
     bundle = commons.export_commons(seeded)
     other = tmp_path / "other.db"
     init_db(other)
@@ -25,6 +42,7 @@ def test_roundtrip_caps_and_does_not_reexport(seeded, tmp_path):
     assert graph.who(c2, "carol-ml")["found"]
     assert all(i["confidence"] <= 0.6 for i in graph.who(c2, "carol-ml")["identities"] if i["platform"] != "github")
     assert commons.export_commons(c2)["proof_links"] == []
+    assert commons.export_commons(c2)["playbooks"] == []  # an import cannot vouch for visibility
     c2.close()
 
 

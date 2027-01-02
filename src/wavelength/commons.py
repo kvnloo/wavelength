@@ -32,17 +32,22 @@ def export_commons(conn: sqlite3.Connection) -> dict[str, Any]:
     links = [{"github": r["github"], "platform": r["platform"], "handle": r["handle"], "url": r["url"],
               "proof": r["proof"], "confidence": r["confidence"]} for r in rows]
     books = []
-    private = {r[0].removeprefix(playbooks.PRIVATE_REPO_KEY) for r in conn.execute(
-        "SELECT key FROM schema_meta WHERE key LIKE ?", (playbooks.PRIVATE_REPO_KEY + "%",))}
+    private = {r[0].split(":", 1)[1] for r in conn.execute(
+        "SELECT key FROM schema_meta WHERE key LIKE ? OR key LIKE ?",
+        (playbooks.PRIVATE_REPO_KEY + "%", playbooks.SOURCE_PRIVATE_KEY + "%"))}
     for r in conn.execute("SELECT * FROM repo_playbooks WHERE source_url != '' ORDER BY repo"):
-        if r["repo"].lower() in private:
+        headings, _, owners, public = playbooks.split_sections(r["sections_json"])
+        # A URL and no private mark prove nothing: GitHub must have said the repo is public.
+        if not public or r["repo"].lower() in private:
             continue
+        # Only what was read from the repo itself: bans and metadata from a synced source stay home.
         # Redact again here: rows stored by earlier versions were not sanitized.
         books.append({"repo": r["repo"], "max_open_prs": r["max_open_prs"],
                       "default_branch": r["default_branch"],
                       "rules": playbooks.public_texts(json.loads(r["rules_json"])),
-                      "bans": playbooks.public_texts(json.loads(r["bans_json"])),
-                      "sections": playbooks.public_value(json.loads(r["sections_json"])),
+                      "bans": playbooks.public_texts(
+                          [b for b in json.loads(r["bans_json"]) if b in owners["learned"]]),
+                      "sections": playbooks.public_texts(headings),
                       "source_url": r["source_url"]})
     return {"schema": SCHEMA, "version": config.VERSION, "exported_at": utcnow(),
             "proof_links": links, "playbooks": books,
@@ -80,7 +85,8 @@ def import_commons(conn: sqlite3.Connection, bundle: dict[str, Any] | str) -> di
         playbooks.store_playbook(
             conn, book["repo"], book.get("max_open_prs"), book.get("default_branch", "main"),
             [str(x)[:300] for x in book.get("rules", [])][:25], [str(x)[:100] for x in book.get("bans", [])][:15],
-            [], [str(x)[:100] for x in book.get("sections", [])][:20], str(book.get("source_url", ""))[:300])
+            [], [x[:100] for x in book.get("sections", []) if isinstance(x, str)][:20],
+            str(book.get("source_url", ""))[:300])
         stats["playbooks"] += 1
     orgs = {o for o in data.get("watchlist_orgs", []) if isinstance(o, str) and re.fullmatch(r"[A-Za-z0-9-]{1,39}", o)}
     known = set(json.loads(get_meta(conn, "watchlist_orgs", "[]")))

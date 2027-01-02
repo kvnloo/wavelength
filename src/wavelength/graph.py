@@ -233,6 +233,12 @@ def merge_entities(conn: sqlite3.Connection, keep: int, drop: int, *, commit: bo
                 "url=COALESCE(NULLIF(url, ''), ?) WHERE id=?",
                 (drop_ent["bio"] or "", drop_ent["url"] or "", keep),
             )
+        # A hold stored without a boundary gets one from its own history, before the other's arrives.
+        for eid in (keep, drop):
+            held = conn.execute(
+                "SELECT state_changed_at FROM targets WHERE entity_id=? AND state='AWAITING_RECIP'", (eid,)).fetchone()
+            if held and not _meta(conn, f"{_HOLD_FLOOR}{eid}"):
+                set_hold_floor(conn, eid, awaiting_since(conn, eid, held[0]))
         conn.execute("UPDATE OR IGNORE identities SET entity_id=? WHERE entity_id=?", (keep, drop))
         conn.execute("DELETE FROM identities WHERE entity_id=?", (drop,))
         conn.execute("UPDATE OR IGNORE graph_edges SET src_id=? WHERE src_id=?", (keep, drop))
@@ -292,8 +298,10 @@ def merge_entities(conn: sqlite3.Connection, keep: int, drop: int, *, commit: bo
                 (keep, tag, reason, paused_at),
             )
         conn.execute("UPDATE sync_map SET entity_id=? WHERE entity_id=?", (keep, drop))
-        _raise_hold_floor(conn, keep, _hold_floor(conn, drop))
-        conn.execute("DELETE FROM schema_meta WHERE key=?", (f"hold_floor:{drop}",))
+        # The later boundary and the later spent hold are the stricter ones.
+        for prefix in (_HOLD_FLOOR, _HOLD_SPENT):
+            _raise_meta(conn, f"{prefix}{keep}", _meta(conn, f"{prefix}{drop}"))
+            conn.execute("DELETE FROM schema_meta WHERE key=?", (f"{prefix}{drop}",))
         conn.execute("DELETE FROM entities WHERE id=?", (drop,))
         _refresh_aliases(conn, keep)
 
@@ -674,42 +682,67 @@ def summarize_touches(
     }
 
 
-def _hold_floor(conn: sqlite3.Connection, entity_id: int) -> str:
-    row = conn.execute("SELECT value FROM schema_meta WHERE key=?", (f"hold_floor:{entity_id}",)).fetchone()
+# Per-entity hold bookkeeping in ``schema_meta``:
+#   hold_floor  start of the declared hold; outreach older than this can never date it
+#   hold_spent  start of the last hold that ended, so a stale source flag cannot revive it
+_HOLD_FLOOR = "hold_floor:"
+_HOLD_SPENT = "hold_spent:"
+
+
+def _meta(conn: sqlite3.Connection, key: str) -> str:
+    row = conn.execute("SELECT value FROM schema_meta WHERE key=?", (key,)).fetchone()
     return row[0] if row else ""
 
 
-def _raise_hold_floor(conn: sqlite3.Connection, entity_id: int, ts: str) -> None:
-    if ts > _hold_floor(conn, entity_id):
-        conn.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)", (f"hold_floor:{entity_id}", ts))
+def _set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)", (key, value))
 
 
-def close_earlier_outreach(conn: sqlite3.Connection, entity_id: int, last_out: str) -> None:
-    """Call when a reply hold is first declared, with the outreach already on file before that.
-
-    Outreach whose reply window had closed by then belongs to an earlier thread: it must not date the
-    new hold, on this read or any later one. The caller owns the transaction.
-    """
-    if last_out and _days_since(last_out) > AWAITING_TIMEOUT_DAYS:
-        _raise_hold_floor(conn, entity_id, last_out)
+def _raise_meta(conn: sqlite3.Connection, key: str, ts: str) -> None:
+    if ts > _meta(conn, key):
+        _set_meta(conn, key, ts)
 
 
-def latest_outbound_ts(conn: sqlite3.Connection, entity_id: int, *, before: str = "") -> str:
+def set_hold_floor(conn: sqlite3.Connection, entity_id: int, since: str) -> None:
+    """Record where a hold starts. The caller owns the transaction."""
+    _set_meta(conn, f"{_HOLD_FLOOR}{entity_id}", norm_iso_ts(since))
+
+
+def spend_hold(conn: sqlite3.Connection, entity_id: int, since: str) -> None:
+    """Record that the hold which started at ``since`` has ended. The caller owns the transaction."""
+    _raise_meta(conn, f"{_HOLD_SPENT}{entity_id}", norm_iso_ts(since))
+
+
+def spent_hold(conn: sqlite3.Connection, entity_id: int) -> str:
+    return _meta(conn, f"{_HOLD_SPENT}{entity_id}")
+
+
+def forget_spent_hold(conn: sqlite3.Connection, entity_id: int) -> None:
+    """The source withdrew its flag, so the next one is a new declaration."""
+    conn.execute("DELETE FROM schema_meta WHERE key=?", (f"{_HOLD_SPENT}{entity_id}",))
+
+
+def reply_window_open(ts: str, *, now_iso: str | None = None) -> bool:
+    """Whether outreach sent at ``ts`` can still be waiting for its reply."""
+    return bool(ts) and _days_since(ts, now_iso=now_iso) <= AWAITING_TIMEOUT_DAYS
+
+
+def latest_outbound_ts(conn: sqlite3.Connection, entity_id: int, *, floored: bool = True) -> str:
     """When you last reached out, from touch metadata. ``""`` without a dated outbound touch.
 
     A synced DM row that has later traffic (``sent`` > 0, direction ``in``) can only push the answer
-    later, so a reply hold is never shortened by an older public touch. ``before`` drops stamps at or
-    after it: sync writes "now" on touches that had no source timestamp. Outreach from an earlier thread
-    (see ``close_earlier_outreach``) is ignored.
+    later, so a reply hold is never shortened by an older public touch. Imports without a source date
+    are stored with an empty ``occurred_at`` and never count. ``floored`` drops outreach from before
+    the declared hold (see ``set_hold_floor``).
     """
     outbound = dm = ""
-    floor = _hold_floor(conn, entity_id)
+    floor = _meta(conn, f"{_HOLD_FLOOR}{entity_id}") if floored else ""
     for r in conn.execute("SELECT direction, summary, occurred_at FROM touches WHERE entity_id=?", (entity_id,)):
         m = _SYNC_DM_RE.match(str(r["summary"] or "").strip())
         if m and int(m.group(1)) <= 0:
             continue
         ts = norm_iso_ts(m.group(3) if m else r["occurred_at"])
-        if not ts or ts <= floor or (before and ts >= before):
+        if not ts or ts < floor:
             continue
         if m:
             dm = max(dm, ts)
@@ -718,9 +751,9 @@ def latest_outbound_ts(conn: sqlite3.Connection, entity_id: int, *, before: str 
     return max(outbound, dm) if outbound else ""
 
 
-def awaiting_since(conn: sqlite3.Connection, entity_id: int, stored: str, *, before: str = "") -> str:
+def awaiting_since(conn: sqlite3.Connection, entity_id: int, stored: str) -> str:
     """Start of an AWAITING_RECIP hold: the real outbound touch when it predates the stored stamp."""
-    real = latest_outbound_ts(conn, entity_id, before=before)
+    real = latest_outbound_ts(conn, entity_id)
     current = norm_iso_ts(stored)
     return real if real and (not current or real < current) else stored
 
@@ -741,8 +774,12 @@ def set_state(conn: sqlite3.Connection, entity_id: int, state: str, note: str = 
         held = norm_iso_ts(row["cooldown_until"])
         if state not in ("WARM_BRIDGE", "PUBLIC_RECIP") and held > utcnow():
             cooldown = max(held, cooldown or held)
-        if state == "AWAITING_RECIP" and row["state"] != "AWAITING_RECIP":
-            close_earlier_outreach(conn, entity_id, latest_outbound_ts(conn, entity_id))
+        if state == "AWAITING_RECIP":
+            # A declaration (or re-declaration) starts at outreach that can still be answered, else now.
+            last = latest_outbound_ts(conn, entity_id, floored=False)
+            set_hold_floor(conn, entity_id, min(last, utcnow()) if reply_window_open(last) else utcnow())
+        elif row["state"] == "AWAITING_RECIP":
+            spend_hold(conn, entity_id, awaiting_since(conn, entity_id, row["state_changed_at"]))
         conn.execute("UPDATE targets SET state=?, state_changed_at=?, cooldown_until=?,"
                      " note=COALESCE(NULLIF(?, ''), note) WHERE entity_id=?",
                      (state, utcnow(), cooldown, note, entity_id))
@@ -814,6 +851,7 @@ def check_reciprocity(conn: sqlite3.Connection, entity_id: int, persist: bool = 
             cooldown = max(auto, cooldown or auto)  # never drop a longer merged cooldown
             if persist:
                 with conn:
+                    spend_hold(conn, entity_id, since)
                     conn.execute(
                         "UPDATE targets SET state=?, state_changed_at=?, cooldown_until=?, note=? WHERE entity_id=?",
                         (state, utcnow(), cooldown, "no reply; auto cooldown", entity_id))
@@ -1032,23 +1070,32 @@ def _github_handles(conn: sqlite3.Connection, entity_id: int) -> list[str]:
         (entity_id,))]
 
 
-def entity_repos(conn: sqlite3.Connection, entity_id: int, *, include_pulse: bool = True,
-                 limit: int = 10) -> list[str]:
-    """Repos someone is tied to: dated activity and touches first, then pulse, then edge evidence."""
-    handles = _github_handles(conn, entity_id)
+def _activity_repos(conn: sqlite3.Connection, handle: str) -> list[tuple[str, str]]:
+    return [(r[0], r[1]) for r in conn.execute(
+        "SELECT occurred_at, repo FROM activity WHERE handle=? AND platform='github'", (handle,))
+        if repo_slug(r[1])]
+
+
+def pulse_repos(conn: sqlite3.Connection, handle: str) -> list[str]:
+    """Every GitHub repo with evidence for a pulse handle, whether or not an entity carries it."""
+    eid = find_entity(conn, "github", handle)
+    if eid is not None:
+        return entity_repos(conn, eid, limit=0)
+    unique: dict[str, str] = {}
+    for _, repo in sorted(_activity_repos(conn, handle), reverse=True):
+        unique.setdefault(repo.lower(), repo)
+    return list(unique.values())
+
+
+def entity_repos(conn: sqlite3.Connection, entity_id: int, *, limit: int = 10) -> list[str]:
+    """Repos someone is tied to: dated GitHub activity and touches first, then edge evidence.
+
+    ``limit=0`` returns all of them. Cached pulse lists are never read back: they may predate the
+    platform checks.
+    """
     dated: list[tuple[str, str]] = []
-    pulsed: list[str] = []
-    for handle in handles:
-        dated += [(r[0], r[1]) for r in conn.execute(
-            "SELECT occurred_at, repo FROM activity WHERE handle=? AND platform='github'", (handle,))
-            if repo_slug(r[1])]
-        if include_pulse:
-            row = conn.execute("SELECT active_repos_json FROM dev_pulse WHERE handle=?", (handle,)).fetchone()
-            try:
-                stored = json.loads(row[0]) if row else []
-            except ValueError:
-                stored = []
-            pulsed += valid_repos(stored)
+    for handle in _github_handles(conn, entity_id):
+        dated += _activity_repos(conn, handle)
     for r in conn.execute(
             "SELECT occurred_at, summary, url FROM touches WHERE entity_id=? AND channel='github'", (entity_id,)):
         repo = _touch_repo(r["url"], r["summary"])
@@ -1062,11 +1109,11 @@ def entity_repos(conn: sqlite3.Connection, entity_id: int, *, include_pulse: boo
         if repo:
             rank = 0 if r["kind"] in _STRONG_REPO_EDGES else 2 if r["kind"] in _WEAK_REPO_EDGES else 1
             edges.append((rank, -float(r["weight"] or 0), repo))
-    ordered = [repo for _, repo in sorted(dated, reverse=True)] + pulsed + [repo for _, _, repo in sorted(edges)]
+    ordered = [repo for _, repo in sorted(dated, reverse=True)] + [repo for _, _, repo in sorted(edges)]
     unique: dict[str, str] = {}
     for repo in ordered:
         unique.setdefault(repo.lower(), repo)
-    return list(unique.values())[:limit]
+    return list(unique.values())[:limit or None]
 
 
 def github_signals(conn: sqlite3.Connection, entity_id: int, owner_id: int | None) -> dict[str, Any]:
@@ -1094,12 +1141,12 @@ def github_signals(conn: sqlite3.Connection, entity_id: int, owner_id: int | Non
 def github_activity_summary(conn: sqlite3.Connection, entity_id: int, repos: list[str]) -> str:
     """One line of counts, dates, edge kinds and repo names. No names, titles or message text."""
     count, last = conn.execute(
-        "SELECT COUNT(*), MAX(occurred_at) FROM touches WHERE entity_id=? AND channel='github'",
+        "SELECT COUNT(*), MAX(NULLIF(occurred_at, '')) FROM touches WHERE entity_id=? AND channel='github'",
         (entity_id,)).fetchone()
     kinds = github_signals(conn, entity_id, owner_entity(conn))["counts"]
     parts = []
     if count:
-        parts.append(f"{count} touch{'es' if count != 1 else ''}, last {str(last)[:10]}")
+        parts.append(f"{count} touch{'es' if count != 1 else ''}" + (f", last {last[:10]}" if last else ""))
     if kinds:
         parts.append(", ".join(sorted(kinds)))
     if repos:

@@ -4763,41 +4763,44 @@ def check_repo_policy(conn: sqlite3.Connection, repo: str) -> dict[str, Any]:
     blocked_kind: str | None = None
     reason = ""
 
+    _rank = {"LICENSE_RIDER": 20, "AI_BAN": 30, "REPO_BLOCKED": 40, "REPO_COOLDOWN": 80}
+
+    def _consider(kind: str | None, why: str) -> None:
+        nonlocal blocked_kind, reason
+        if not kind:
+            return
+        if blocked_kind is None or _rank.get(kind, 100) < _rank.get(blocked_kind, 100):
+            blocked_kind = kind
+            reason = why
+
     if "repo_intel" in tables:
-        row = conn.execute(
-            "SELECT repo, description, topics_json FROM repo_intel WHERE LOWER(repo)=LOWER(?) LIMIT 1",
+        # Every case variant is judged on its own tier and description; the strongest block wins.
+        best_sev = -1
+        for row in conn.execute(
+            "SELECT repo, description, topics_json FROM repo_intel WHERE LOWER(repo)=LOWER(?) ORDER BY repo",
             (target,),
-        ).fetchone()
-        if row is not None:
+        ).fetchall():
             found = True
             try:
                 topics = json.loads(row["topics_json"] or "[]")
             except ValueError:
                 topics = []
-            best_sev = -1
+            row_tier: str | None = None
+            row_sev = -1
             for t in topics if isinstance(topics, list) else []:
                 ts = str(t or "").strip()
                 if ts.lower().startswith("policy:"):
                     cand = ts.split(":", 1)[1].strip().upper()
                     sev = REPO_POLICY_SEVERITY.get(cand, 1)
-                    if sev > best_sev:
-                        best_sev = sev
-                        tier = cand
-            _rank = {"LICENSE_RIDER": 20, "AI_BAN": 30, "REPO_BLOCKED": 40, "REPO_COOLDOWN": 80}
-
-            def _consider(kind: str | None, why: str) -> None:
-                nonlocal blocked_kind, reason
-                if not kind:
-                    return
-                if blocked_kind is None or _rank.get(kind, 100) < _rank.get(blocked_kind, 100):
-                    blocked_kind = kind
-                    reason = why
-
-            if tier:
-                tb = policy_tier_block(tier)
-                if tb:
-                    _consider(tb, f"repo_intel policy_tier={tier}")
-            if row["description"] and tier not in _AUDITED_OPEN_TIERS:
+                    if sev > row_sev:
+                        row_sev = sev
+                        row_tier = cand
+            if row_sev > best_sev:
+                best_sev = row_sev
+                tier = row_tier
+            if row_tier:
+                _consider(policy_tier_block(row_tier), f"repo_intel policy_tier={row_tier}")
+            if row["description"] and row_tier not in _AUDITED_OPEN_TIERS:
                 lic = check_license_rider(str(row["description"]))
                 if lic["blocked"]:
                     _consider(lic["kind"], lic["reason"])
@@ -4810,7 +4813,6 @@ def check_repo_policy(conn: sqlite3.Connection, repo: str) -> dict[str, Any]:
         ).fetchall()
         if rows:
             found = True
-            _rank_pb = {"LICENSE_RIDER": 20, "AI_BAN": 30, "REPO_BLOCKED": 40, "REPO_COOLDOWN": 80}
             bans = []
             for pb in rows:
                 try:
@@ -4823,16 +4825,11 @@ def check_repo_policy(conn: sqlite3.Connection, repo: str) -> dict[str, Any]:
                 s = str(item or "").strip()
                 tb = policy_tier_block(s)
                 if tb:
-                    if blocked_kind is None or _rank_pb.get(tb, 100) < _rank_pb.get(blocked_kind, 100):
-                        blocked_kind = tb
-                        reason = f"repo_playbooks ban={s}"
+                    _consider(tb, f"repo_playbooks ban={s}")
                     continue
                 lic = check_license_rider(s)
                 if lic["blocked"]:
-                    k = lic["kind"]
-                    if blocked_kind is None or _rank_pb.get(k, 100) < _rank_pb.get(blocked_kind, 100):
-                        blocked_kind = k
-                        reason = lic["reason"]
+                    _consider(lic["kind"], lic["reason"])
 
     return {
         "repo": target,
