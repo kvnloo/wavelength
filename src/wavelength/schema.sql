@@ -213,3 +213,100 @@ CREATE TABLE IF NOT EXISTS sync_map (
     entity_id  INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_sync_map_entity ON sync_map(entity_id);
+
+CREATE TABLE IF NOT EXISTS repo_policy_snapshots (
+    repo_key TEXT PRIMARY KEY NOT NULL CHECK (repo_key = lower(repo_key)),
+    stage TEXT NOT NULL CHECK (stage IN ('stage1a_unverified','stage1b_verified','expired','invalid')),
+    source_path TEXT NOT NULL,
+    source_sha TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    verified_at TEXT,
+    ttl_hours REAL NOT NULL CHECK (ttl_hours > 0),
+    ai_allowed TEXT NOT NULL CHECK (ai_allowed IN ('yes','no','restricted','unknown')),
+    autonomous_pr_allowed TEXT NOT NULL CHECK (autonomous_pr_allowed IN ('yes','no','unknown')),
+    disclosure_required TEXT NOT NULL CHECK (disclosure_required IN ('yes','no','unknown')),
+    cla_or_dco TEXT NOT NULL CHECK (cla_or_dco IN ('cla','dco','either','both','none','unknown')),
+    issue_first TEXT NOT NULL CHECK (issue_first IN ('yes','no','unknown')),
+    human_prose_required TEXT NOT NULL CHECK (human_prose_required IN ('yes','no','unknown')),
+    pr_cap INTEGER CHECK (pr_cap >= 0),
+    banned_patterns_json TEXT NOT NULL,
+    evidence_json TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_policy_repo ON repo_policy_snapshots(lower(repo_key));
+
+CREATE TABLE IF NOT EXISTS repo_guard_state (
+    repo_key TEXT NOT NULL CHECK (repo_key = lower(repo_key)),
+    scope_key TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK (state IN ('active','cooldown','project_paused','hard_stop')),
+    cooldown_until TEXT,
+    reason TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (repo_key, scope_key)
+);
+
+CREATE TABLE IF NOT EXISTS lane_locks (
+    repo_key TEXT NOT NULL CHECK (repo_key = lower(repo_key)),
+    artifact_key TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    acquired_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (repo_key, artifact_key)
+);
+
+CREATE TABLE IF NOT EXISTS action_attempts (
+    repo_key TEXT NOT NULL CHECK (repo_key = lower(repo_key)),
+    artifact_key TEXT NOT NULL,
+    action_kind TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_attempt_repo_time ON action_attempts(repo_key, created_at);
+
+CREATE TABLE IF NOT EXISTS action_queue (
+    id INTEGER PRIMARY KEY,
+    repo_key TEXT NOT NULL CHECK (repo_key = lower(repo_key)),
+    artifact_key TEXT NOT NULL,
+    action_kind TEXT NOT NULL,
+    target_url TEXT NOT NULL,
+    head_sha TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('proposed','approved','rejected','deferred','completed','expired')),
+    primary_action TEXT NOT NULL,
+    alternative_action TEXT NOT NULL,
+    why_beats_alternative TEXT NOT NULL,
+    wait_reason TEXT NOT NULL,
+    user_evidence_json TEXT NOT NULL,
+    target_evidence_json TEXT NOT NULL,
+    author_family TEXT NOT NULL,
+    reviewer_family TEXT NOT NULL,
+    review_verdict TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    loc_changed INTEGER NOT NULL DEFAULT 0 CHECK (loc_changed >= 0),
+    files_changed INTEGER NOT NULL DEFAULT 0 CHECK (files_changed >= 0),
+    open_prs INTEGER CHECK (open_prs >= 0),
+    policy_sha TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_queue_status ON action_queue(status, id);
+
+CREATE TABLE IF NOT EXISTS circuit_breakers (
+    lane_name TEXT PRIMARY KEY NOT NULL,
+    consecutive_failures INTEGER NOT NULL CHECK (consecutive_failures >= 0),
+    state TEXT NOT NULL CHECK (state IN ('closed','open')),
+    last_error_class TEXT NOT NULL,
+    last_error TEXT NOT NULL,
+    reset_at TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS derived_signals (
+    id INTEGER PRIMARY KEY,
+    source_ref TEXT NOT NULL,
+    entity_key TEXT NOT NULL,
+    relation_type TEXT NOT NULL CHECK (relation_type IN (
+        'follow','prior_coauthor','collaborator','maintainer_review','public_pr','saved_item','prior_work')),
+    signal_count INTEGER NOT NULL CHECK (signal_count > 0),
+    observed_at TEXT NOT NULL,
+    consented INTEGER NOT NULL CHECK (consented = 1),
+    metadata_json TEXT NOT NULL,
+    UNIQUE (source_ref, entity_key, relation_type, observed_at)
+);
+CREATE INDEX IF NOT EXISTS idx_signals_entity ON derived_signals(entity_key, relation_type);

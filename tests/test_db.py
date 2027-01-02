@@ -39,3 +39,21 @@ def test_env_config(monkeypatch, tmp_path):
     assert config.owner() == ""
     monkeypatch.setenv("WAVELENGTH_OWNER", "alice-dev")
     assert config.owner() == "alice-dev"
+
+
+def test_upgrade_v2_preserves_other_tables(tmp_path):
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as old:
+        old.executescript(
+            "CREATE TABLE schema_meta(key TEXT PRIMARY KEY, value TEXT);"
+            "INSERT INTO schema_meta VALUES ('schema_version', '2');"
+            "CREATE TABLE other_feature(id INTEGER PRIMARY KEY, value TEXT);"
+            "INSERT INTO other_feature(value) VALUES ('kept');"
+        )
+    init_db(path)
+    with connect(path) as upgraded:
+        assert upgraded.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()[0] == "3"
+        assert upgraded.execute("SELECT value FROM other_feature").fetchone()[0] == "kept"
+        names = {row[0] for row in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert {"repo_policy_snapshots", "derived_signals", "repo_guard_state", "lane_locks",
+                "action_attempts", "action_queue", "circuit_breakers"} <= names

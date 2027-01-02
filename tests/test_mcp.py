@@ -1,13 +1,15 @@
 import io
 import json
 
-from wavelength import mcp_server
+from wavelength import mcp_server, service
 
 NAMES = {
     "wavelength_who", "wavelength_search", "wavelength_path", "wavelength_owed", "wavelength_radar",
     "wavelength_pulse", "wavelength_playbook", "wavelength_draft_dm_context", "wavelength_add_proof",
     "wavelength_check_policy", "wavelength_record_interaction", "wavelength_add_by_handle",
     "wavelength_pause_project", "wavelength_repo_collaborators",
+    "wavelength_doctor", "wavelength_policy_status", "wavelength_reply_debt", "wavelength_daily_digest",
+    "wavelength_preflight_action",
 }
 
 
@@ -61,3 +63,16 @@ def test_stdio_loop(db_path):
     mcp_server.serve(io.StringIO("\n".join(lines) + "\n"), out, str(db_path))
     replies = [json.loads(x) for x in out.getvalue().splitlines()]
     assert replies[1]["error"]["code"] == -32700 and len(replies[2]["result"]["tools"]) == len(NAMES)
+
+
+def test_pipeline_mcp_uses_the_same_admission(conn, db_path):
+    repo = "example-org/sample-lib"
+    args = {"repo": repo.upper(), "action_kind": "autonomous_pr", "head_sha": "head-1", "open_prs": 0}
+    payload, err = call(db_path, "wavelength_preflight_action", args)
+    assert not err and payload["decision_code"] == "policy_missing"
+    service.audit_policy_stage1b(conn, repo, {"CONTRIBUTING.md": "Autonomous PRs are allowed."})
+    assert call(db_path, "wavelength_policy_status", {"repo": repo.upper()})[0]["fresh"]
+    assert call(db_path, "wavelength_preflight_action", args)[0]["allowed"]
+    assert call(db_path, "wavelength_doctor", {})[0]["outcome_fresh"]
+    assert call(db_path, "wavelength_reply_debt", {"repo": repo})[0]["open_total"] == 0
+    assert call(db_path, "wavelength_daily_digest", {})[0] == {"items": []}

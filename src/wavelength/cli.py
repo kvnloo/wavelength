@@ -69,6 +69,62 @@ def _build() -> argparse.ArgumentParser:
     s.add_argument("--learn", action="store_true", help="fetch CONTRIBUTING.md from GitHub")
     s.add_argument("--preflight-title")
     s.add_argument("--preflight-body", default="")
+    s.add_argument("--head-sha", default="")
+    _preflight_options(s)
+
+    sub.add_parser("doctor", help="report database health, policy coverage, reply debt and model breakers")
+    pf = sub.add_parser("preflight", help="evaluate repository admission for an action")
+    pf.add_argument("repo")
+    pf.add_argument("--title")
+    pf.add_argument("--body", default="")
+    pf.add_argument("--head-sha", required=True)
+    _preflight_options(pf)
+
+    policy = sub.add_parser("policy", help="inspect or audit repository contribution policy")
+    policy_sub = policy.add_subparsers(dest="operation", required=True)
+    show = policy_sub.add_parser("show")
+    show.add_argument("repo", nargs="?")
+    discover = policy_sub.add_parser("audit-stage1a", help="record unverified source metadata")
+    discover.add_argument("repo")
+    discover.add_argument("source_path")
+    discover.add_argument("source_sha")
+    discover.add_argument("--ttl-hours", type=float, default=24)
+    extract = policy_sub.add_parser("audit-stage1b", help="audit full public contribution documents")
+    extract.add_argument("repo")
+    extract.add_argument("documents", help="JSON mapping of repository-relative policy paths to full text")
+    extract.add_argument("--ttl-hours", type=float, default=24)
+
+    guard = sub.add_parser("guard", help="change local repository admission state")
+    guard_sub = guard.add_subparsers(dest="operation", required=True)
+    for operation in ("pause", "cooldown", "hard-stop", "clear"):
+        command = guard_sub.add_parser(operation)
+        command.add_argument("repo")
+        command.add_argument("--scope-key", default="", help="optional artifact key")
+        command.add_argument("--reason", default="")
+        if operation == "cooldown":
+            command.add_argument("--until", required=True, help="expiry timestamp in ISO 8601 format")
+
+    queue = sub.add_parser("queue", help="manage proposed actions and local decisions")
+    queue_sub = queue.add_subparsers(dest="operation", required=True)
+    listing = queue_sub.add_parser("list")
+    listing.add_argument("--repo")
+    listing.add_argument("--status", choices=["proposed", "approved", "rejected", "deferred", "completed", "expired"])
+    listing.add_argument("--limit", type=int, default=50)
+    proposal = queue_sub.add_parser("propose")
+    proposal.add_argument("repo")
+    proposal.add_argument("path", help="JSON file with action, target, alternatives and evidence")
+    digest = queue_sub.add_parser("digest")
+    digest.add_argument("--limit", type=int, default=5)
+    for operation in ("approve", "reject", "defer"):
+        command = queue_sub.add_parser(operation)
+        command.add_argument("action_id", type=int)
+        if operation == "approve":
+            command.add_argument("--head-sha", required=True)
+            command.add_argument("--open-prs", type=int)
+
+    z0id = sub.add_parser("z0id-import", help="import a consented, derived-only signal export")
+    z0id.add_argument("path")
+
 
     s = sub.add_parser("repo", help="collaborators around a repo, owner or name fragment")
     s.add_argument("scope")
@@ -149,6 +205,57 @@ def _build() -> argparse.ArgumentParser:
     return p
 
 
+def _preflight_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--action-kind", default="autonomous_pr")
+    parser.add_argument("--artifact-key", default="")
+    parser.add_argument("--expected-source-sha")
+    parser.add_argument("--loc-changed", type=int, default=0)
+    parser.add_argument("--files-changed", type=int, default=0)
+    counts = parser.add_mutually_exclusive_group()
+    counts.add_argument("--open-prs", type=int, help="recorded current open PR count")
+    counts.add_argument("--live-open-prs", action="store_true", help="fetch the current count from GitHub")
+    parser.add_argument("--pr-author", default="", help="GitHub login for the live count; defaults to owner")
+
+
+def _json_file(path: str) -> Any:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _preflight(conn, args, title: str | None, body: str) -> dict:
+    return service.evaluate_action_preflight(
+        conn, args.repo, title=title, body=body, action_kind=args.action_kind, artifact_key=args.artifact_key,
+        head_sha=args.head_sha, loc_changed=args.loc_changed, files_changed=args.files_changed, open_prs=args.open_prs,
+        expected_source_sha=args.expected_source_sha, client=GitHubClient() if args.live_open_prs else None,
+        pr_author=args.pr_author,
+    )
+
+
+def _policy(conn, args) -> dict:
+    if args.operation == "show":
+        return service.policy_status(conn, args.repo)
+    if args.operation == "audit-stage1a":
+        return service.audit_policy_stage1a(
+            conn, args.repo, args.source_path, args.source_sha, ttl_hours=args.ttl_hours,
+        )
+    return service.audit_policy_stage1b(conn, args.repo, _json_file(args.documents), ttl_hours=args.ttl_hours)
+
+
+def _queue(conn, args) -> dict:
+    if args.operation == "list":
+        return service.list_action_queue(conn, args.repo, status=args.status, limit=args.limit)
+    if args.operation == "propose":
+        payload = _json_file(args.path)
+        if not isinstance(payload, dict) or "repo" in payload:
+            raise ValueError("Proposal file must be an object without a repo field")
+        return service.propose_queued_action(conn, args.repo, **payload)
+    if args.operation == "digest":
+        return service.build_daily_digest_summary(conn, args.limit)
+    status = {"approve": "approved", "reject": "rejected", "defer": "deferred"}[args.operation]
+    return service.decide_queued_action(
+        conn, args.action_id, status, head_sha=getattr(args, "head_sha", ""), open_prs=getattr(args, "open_prs", None),
+    )
+
+
 def _ingest(args: argparse.Namespace, conn) -> Any:
     if args.source == "github":
         client = GitHubClient()
@@ -217,11 +324,29 @@ def _dispatch(args: argparse.Namespace) -> int:
                 playbooks.learn_playbook(conn, GitHubClient(), args.repo)
             out = playbooks.get_playbook(conn, args.repo)
             if args.preflight_title is not None:
-                out["preflight"] = playbooks.preflight_pr(conn, args.repo, args.preflight_title,
-                                                          args.preflight_body)
+                out["preflight"] = _preflight(conn, args, args.preflight_title, args.preflight_body)
             _out(out)
         elif cmd == "repo":
             _out(graph.repo_collaborators(conn, args.scope, args.limit))
+        elif cmd == "preflight":
+            result = _preflight(conn, args, args.title, args.body)
+            _out(result)
+            return 0 if result.get("ok", result.get("allowed")) else 1
+        elif cmd == "doctor":
+            _out(service.doctor_report(conn))
+        elif cmd == "policy":
+            _out(_policy(conn, args))
+        elif cmd == "guard":
+            state = {"pause": "project_paused", "cooldown": "cooldown", "hard-stop": "hard_stop",
+                     "clear": "active"}[args.operation]
+            _out(service.set_guard_state(
+                conn, args.repo, state, scope_key=args.scope_key, cooldown_until=getattr(args, "until", None),
+                reason=args.reason,
+            ))
+        elif cmd == "queue":
+            _out(_queue(conn, args))
+        elif cmd == "z0id-import":
+            _out(service.import_z0id_derived_signals(conn, _json_file(args.path)))
         elif cmd == "ingest":
             _out(_ingest(args, conn))
         elif cmd == "draft":
@@ -322,7 +447,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _build().parse_args(argv)
     try:
         return _dispatch(args)
-    except (ValueError, OSError, RuntimeError) as exc:
+    except (TypeError, ValueError, OSError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
