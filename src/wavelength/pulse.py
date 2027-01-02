@@ -7,6 +7,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from . import graph
 from .db import utcnow
 
 WEIGHTS = {"commit": 1.0, "pr": 3.0, "review": 2.0, "issue": 1.0, "release": 4.0}
@@ -32,7 +33,7 @@ def compute_pulse(conn: sqlite3.Connection, window_days: int = 30, persist: bool
     """Rank people by recency-weighted activity inside the window."""
     now = now or datetime.now(timezone.utc)
     cutoff = (now - timedelta(days=window_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    rows = conn.execute("SELECT handle, repo, kind, occurred_at FROM activity WHERE occurred_at >= ?",
+    rows = conn.execute("SELECT handle, platform, repo, kind, occurred_at FROM activity WHERE occurred_at >= ?",
                         (cutoff,)).fetchall()
     people: dict[str, dict[str, Any]] = {}
     for r in rows:
@@ -40,7 +41,7 @@ def compute_pulse(conn: sqlite3.Connection, window_days: int = 30, persist: bool
         age = max((now - when).total_seconds() / 86400, 0.0)
         p = people.setdefault(r["handle"], {"score": 0.0, "repos": set(), "commits": 0, "kinds": {}})
         p["score"] += WEIGHTS.get(r["kind"], 0.5) * 0.5 ** (age / HALF_LIFE_DAYS)
-        if r["repo"]:
+        if r["platform"] == "github" and graph.repo_slug(r["repo"]):
             p["repos"].add(r["repo"])
         p["commits"] += r["kind"] == "commit"
         p["kinds"][r["kind"]] = p["kinds"].get(r["kind"], 0) + 1
@@ -67,10 +68,26 @@ def compute_pulse(conn: sqlite3.Connection, window_days: int = 30, persist: bool
 
 
 def pulse_items(conn: sqlite3.Connection, limit: int = 30) -> list[dict[str, Any]]:
+    """Stored pulse rows. Empty repos or summaries are filled from touches and edges, without writing."""
     rows = conn.execute("SELECT * FROM dev_pulse ORDER BY score DESC, handle LIMIT ?", (limit,)).fetchall()
-    return [{"handle": r["handle"], "label": r["label"], "score": r["score"],
-             "active_repos": json.loads(r["active_repos_json"]),
-             "recent_commits": r["recent_commits"], "summary": r["summary"]} for r in rows]
+    items = []
+    for r in rows:
+        stored, summary = json.loads(r["active_repos_json"]), r["summary"]
+        # The cache may hold repos from other platforms, so only entries with GitHub evidence are shown.
+        verified = graph.pulse_repos(conn, r["handle"])
+        known = {repo.lower() for repo in verified}
+        repos = [x for x in graph.valid_repos(stored) if x.lower() in known]
+        # A derived summary written from a bad repo list is derived again.
+        if repos != stored and summary.startswith("GitHub: "):
+            summary = ""
+        repos = repos or verified[:10]
+        if not summary:
+            eid = graph.find_entity(conn, "github", r["handle"])
+            if eid is not None:
+                summary = graph.github_activity_summary(conn, eid, repos)
+        items.append({"handle": r["handle"], "label": r["label"], "score": r["score"], "active_repos": repos,
+                      "recent_commits": r["recent_commits"], "summary": summary})
+    return items
 
 
 # --- commit goal DAG --------------------------------------------------------------------------

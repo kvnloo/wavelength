@@ -7,7 +7,7 @@ NAMES = {
     "wavelength_who", "wavelength_search", "wavelength_path", "wavelength_owed", "wavelength_radar",
     "wavelength_pulse", "wavelength_playbook", "wavelength_draft_dm_context", "wavelength_add_proof",
     "wavelength_check_policy", "wavelength_record_interaction", "wavelength_add_by_handle",
-    "wavelength_pause_project",
+    "wavelength_pause_project", "wavelength_repo_collaborators",
 }
 
 

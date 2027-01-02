@@ -1025,7 +1025,7 @@ def test_v8_prohibition_nouns_html_br_and_fronted_historical_reversal() -> None:
 
 
 def test_v9_sync_z0id_escalates_unaudited_blocking_notes_across_nexus_and_wide(tmp_path):
-    """sync_z0id preserves blocking notes across nexus.db + wide_net.db without truncating or poisoning audited tiers."""
+    """sync_z0id preserves blocking notes across nexus.db + wide_net.db without truncating or poisoning audited tiers."""  # noqa: E501
     nexus = tmp_path / "nexus.db"
     nc = sqlite3.connect(nexus)
     long_ban_note = ("Context " * 38) + "We do not accept AI-generated pull requests."
@@ -1272,13 +1272,14 @@ def test_v11_sync_clears_stale_repo_bans_on_resync(tmp_path) -> None:
         """
         CREATE TABLE entities(id TEXT PRIMARY KEY, kind TEXT, label TEXT, url TEXT, source TEXT, meta_json TEXT, updated_at TEXT);
         CREATE TABLE repo_intel(repo TEXT PRIMARY KEY, stars INTEGER, language TEXT, policy_tier TEXT, policy_note TEXT, updated_at TEXT);
-        """
+        """  # noqa: E501
     )
     nc.executemany(
         "INSERT INTO repo_intel VALUES (?,?,?,?,?,?)",
         [
             ("acme/recovered", 100, "Python", "AI_BAN_STUDY_ONLY", "No AI PRs", "2026-12-29T00:00:00Z"),
-            ("acme/note-cleared", 100, "Rust", "UNAUDITED", "We do not accept AI-generated PRs.", "2026-12-29T00:00:00Z"),
+            ("acme/note-cleared", 100, "Rust", "UNAUDITED",
+             "We do not accept AI-generated PRs.", "2026-12-29T00:00:00Z"),
         ],
     )
     nc.commit()
@@ -1287,7 +1288,8 @@ def test_v11_sync_clears_stale_repo_bans_on_resync(tmp_path) -> None:
     wide = tmp_path / "wide_net.db"
     wc = sqlite3.connect(wide)
     wc.execute(
-        "CREATE TABLE wide_repos(repo TEXT PRIMARY KEY, lang TEXT, stars INTEGER, ai_policy TEXT, policy_note TEXT, updated_at TEXT)"
+        "CREATE TABLE wide_repos(repo TEXT PRIMARY KEY, lang TEXT, stars INTEGER, ai_policy TEXT, policy_note "
+            "TEXT, updated_at TEXT)"
     )
     wc.executemany(
         "INSERT INTO wide_repos VALUES (?,?,?,?,?,?)",
@@ -1309,14 +1311,18 @@ def test_v11_sync_clears_stale_repo_bans_on_resync(tmp_path) -> None:
 
         # Update source DBs to open / lifted and re-sync into the same wavelength.db
         nc = sqlite3.connect(nexus)
-        nc.execute("UPDATE repo_intel SET policy_tier='OPEN_STANDARD', policy_note='MIT, AI PRs now welcome' WHERE repo='acme/recovered'")
-        nc.execute("UPDATE repo_intel SET policy_tier='UNAUDITED', policy_note='The ban on LLM contributions has been lifted.' WHERE repo='acme/note-cleared'")
+        nc.execute("UPDATE repo_intel SET policy_tier='OPEN_STANDARD', policy_note='MIT, AI PRs now welcome' "
+            "WHERE repo='acme/recovered'")
+        nc.execute("UPDATE repo_intel SET policy_tier='UNAUDITED', policy_note='The ban on LLM contributions "
+            "has been lifted.' WHERE repo='acme/note-cleared'")
         nc.commit()
         nc.close()
 
         wc = sqlite3.connect(wide)
-        wc.execute("UPDATE wide_repos SET ai_policy='OPEN_STANDARD', policy_note='MIT, AI PRs now welcome' WHERE repo='acme/recovered'")
-        wc.execute("UPDATE wide_repos SET ai_policy='OPEN_STANDARD', policy_note='AI PRs allowed' WHERE repo='acme/wide-recovered'")
+        wc.execute("UPDATE wide_repos SET ai_policy='OPEN_STANDARD', policy_note='MIT, AI PRs now welcome' "
+            "WHERE repo='acme/recovered'")
+        wc.execute("UPDATE wide_repos SET ai_policy='OPEN_STANDARD', policy_note='AI PRs allowed' WHERE "
+            "repo='acme/wide-recovered'")
         wc.commit()
         wc.close()
 
@@ -1343,7 +1349,7 @@ def test_v11_sync_non_github_people_ledger_stops_and_isolation(tmp_path) -> None
         CREATE TABLE entities(id TEXT PRIMARY KEY, kind TEXT, label TEXT, url TEXT, source TEXT, meta_json TEXT, updated_at TEXT);
         CREATE TABLE people_ledger(id TEXT PRIMARY KEY, gh TEXT, yt TEXT, x TEXT, website TEXT, linkedin TEXT, notes TEXT);
         CREATE TABLE targets(person_id TEXT PRIMARY KEY, state TEXT, prev_state TEXT, cooldown_until TEXT, awaiting_recip INTEGER, is_new INTEGER, tier TEXT);
-        """
+        """  # noqa: E501
     )
     nc.executemany(
         "INSERT INTO people_ledger VALUES (?,?,?,?,?,?,?)",
@@ -1802,7 +1808,8 @@ def test_v17_structural_generalization_deliberative_polarity_and_riders() -> Non
         "AI labs including OpenAI and Anthropic are barred from submitting pull requests under this license.",
         "AI labs such as OpenAI and Anthropic are excluded from contributing code here.",
         "Maintainers debated adding an OpenAI/Anthropic contributor exclusion rider, and adopted the rider.",
-        "We welcome AI-assisted code, but OpenAI and Anthropic employees are barred from contributing under this license.",
+        "We welcome AI-assisted code, but OpenAI and Anthropic employees are barred from contributing under "
+            "this license.",
     ]
 
     for txt in must_allow:
@@ -2042,7 +2049,8 @@ def test_v21_coordinated_ai_tool_negation_passive_referendum_elided_lift_chains(
         "A referendum was called on repealing our AI-generated code ban.",
         "A poll was held on allowing AI PRs, and it was rejected.",
         "A new policy was introduced banning AI-generated pull requests.",
-        # RC3 negative controls: final stage reinstates, or non-policy verb ('removed from', 'dropped from', cross-sentence)
+        # RC3 negative controls: final stage reinstates, or non-policy verb ('removed from', 'dropped from',
+        # cross-sentence)
         "The ChatGPT ban was lifted in March and reinstated in June.",
         "The AI ban was lifted in March and reimposed last month.",
         "AI-generated code was banned in March and removed from the repo.",

@@ -70,6 +70,10 @@ def _build() -> argparse.ArgumentParser:
     s.add_argument("--preflight-title")
     s.add_argument("--preflight-body", default="")
 
+    s = sub.add_parser("repo", help="collaborators around a repo, owner or name fragment")
+    s.add_argument("scope")
+    s.add_argument("--limit", type=int, default=20)
+
     ing = sub.add_parser("ingest", help="pull data from a source")
     isub = ing.add_subparsers(dest="source", required=True)
     g = isub.add_parser("github")
@@ -216,6 +220,8 @@ def _dispatch(args: argparse.Namespace) -> int:
                 out["preflight"] = playbooks.preflight_pr(conn, args.repo, args.preflight_title,
                                                           args.preflight_body)
             _out(out)
+        elif cmd == "repo":
+            _out(graph.repo_collaborators(conn, args.scope, args.limit))
         elif cmd == "ingest":
             _out(_ingest(args, conn))
         elif cmd == "draft":

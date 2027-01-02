@@ -43,6 +43,10 @@ TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
         "A repo's contribution rules; optionally preflight a draft PR.",
         _schema({"repo": _S, "title": _S, "body": _S, "open_prs": _I}, ["repo"]),
     ),
+    "wavelength_repo_collaborators": (
+        "Who to work with around a repo: owner/repo, owner, or a name fragment. Read-only, with repo rules.",
+        _schema({"scope": _S, "limit": _I}, ["scope"]),
+    ),
     "wavelength_draft_dm_context": (
         "Draft, deep link and reciprocity warning for a DM. Never sends.",
         _schema(
@@ -141,6 +145,8 @@ def _path(conn, a: dict[str, Any]):
 
 def _playbook(conn, a: dict[str, Any]):
     out = playbooks.get_playbook(conn, a["repo"])
+    # Audited repos carry a verdict in repo_intel even without a stored playbook.
+    out["repo_policy"] = policy.check_repo_policy(conn, a["repo"])
     if a.get("title") is not None or a.get("body") is not None:
         out["preflight"] = playbooks.preflight_pr(
             conn, a["repo"], a.get("title", ""), a.get("body", ""), a.get("open_prs")
@@ -272,6 +278,7 @@ HANDLERS: dict[str, Callable[[Any, dict[str, Any]], Any]] = {
     "wavelength_radar": lambda c, a: {"items": radar.radar_items(c, int(a.get("limit", 30)))},
     "wavelength_pulse": lambda c, a: {"items": pulse.pulse_items(c, int(a.get("limit", 30)))},
     "wavelength_playbook": _playbook,
+    "wavelength_repo_collaborators": lambda c, a: graph.repo_collaborators(c, a["scope"], int(a.get("limit", 20))),
     "wavelength_draft_dm_context": lambda c, a: service.draft_dm(c, a),
     "wavelength_add_proof": _add_proof,
     "wavelength_check_policy": _check_policy,

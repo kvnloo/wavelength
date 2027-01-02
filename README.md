@@ -39,7 +39,7 @@ Wavelength: the graph, reciprocity state and Radial Atlas
 The stack itself has three parts:
 
 1. **Single-player local stack.** SQLite (`wavelength.db`, mode `0600`) + Radial Atlas UI + MCP server + localhost HTTP API on your own machine. Nothing leaves the machine.
-2. **Public commons (opt in).** `wavelength export-commons` writes a zero-PII bundle containing only public proof links and public playbooks. Others can `import-commons` it; imported links are tagged, capped at low confidence, and never re-exported.
+2. **Public commons (opt in).** `wavelength export-commons` writes a zero-PII bundle containing only public proof links and public playbooks. A playbook is included only after `wavelength playbook <repo> --learn` has seen GitHub report the repo as public, and a later z0id sync of that repo withholds it until you learn it again. Others can `import-commons` it; imported links are tagged, capped at low confidence, and never re-exported.
 3. **Multiplayer lives elsewhere.** Wavelength is intentionally single-player. When you are ready to collaborate live with people from your graph, briefing cards hand off to companion multiplayer apps such as [Ripple](https://github.com/kvnloo/ripple) and [Hermes Meetings](https://github.com/kvnloo/hermes-meetings).
 
 ## Do not rebuild the plumbing
@@ -85,6 +85,7 @@ wavelength ingest relme https://your-site.example/
 wavelength ingest feed "https://www.youtube.com/feeds/videos.xml?channel_id=UC..."
 wavelength radar --scan examples/orgs.example.json
 wavelength playbook acme-labs/widget --learn
+wavelength repo widget                       # who to work with around a repo, owner or name fragment
 ```
 
 GitHub calls use `GITHUB_TOKEN` or `GH_TOKEN` if set, otherwise the `gh` CLI if it is installed.
@@ -106,7 +107,7 @@ Add it to any MCP client:
 { "mcpServers": { "wavelength": { "command": "wavelength-mcp" } } }
 ```
 
-Tools: `wavelength_who`, `wavelength_search`, `wavelength_path`, `wavelength_owed`, `wavelength_radar`, `wavelength_pulse`, `wavelength_playbook`, `wavelength_draft_dm_context`, `wavelength_add_proof`. The server speaks JSON-RPC 2.0 over stdio.
+Tools: `wavelength_who`, `wavelength_search`, `wavelength_path`, `wavelength_owed`, `wavelength_radar`, `wavelength_pulse`, `wavelength_playbook`, `wavelength_draft_dm_context`, `wavelength_add_proof`, `wavelength_repo_collaborators`. The server speaks JSON-RPC 2.0 over stdio.
 
 ## HTTP API & Radial Atlas Host
 
