@@ -185,9 +185,13 @@ _NO_BAN_AI_COMMA_ITEM = (
     r"(?:ai|a\.i\.|llm|llms|gen[\s-]?ai|generative(?:\s+ai)?|"
     r"chatgpt|gpt[\s-]?\d*(?:\.\d+)?|claude|copilot|cursor|codex|gemini|aider|devin|windsurf|cody|tabnine)"
 )
-_NO_BAN_TOKEN = rf"(?:(?:{_NO_BAN_COMMA_ITEM}|{_NO_BAN_AI_COMMA_ITEM})(?:,\s*|[\s/-]+|$)|(?:{_NO_BAN_MOD})(?:[\s/-]+|$))"
+_NO_BAN_TOKEN = (
+    rf"(?:(?:{_NO_BAN_COMMA_ITEM}|{_NO_BAN_AI_COMMA_ITEM})(?:,\s*|[\s/-]+|$)|(?:{_NO_BAN_MOD})(?:[\s/-]+|$))"
+)
 _NO_BAN_NON_AI_TOKEN = rf"(?:(?:{_NO_BAN_COMMA_ITEM})(?:,\s*|[\s/-]+|$)|(?:{_NO_BAN_NON_AI_MOD})(?:[\s/-]+|$))"
-_NO_BAN_AI_TOKEN = rf"(?:(?:{_NO_BAN_COMMA_ITEM}|{_NO_BAN_AI_COMMA_ITEM})(?:,\s*|[\s/-]+|$)|(?:{_NO_BAN_AI_MOD})(?:[\s/-]+|$))"
+_NO_BAN_AI_TOKEN = (
+    rf"(?:(?:{_NO_BAN_COMMA_ITEM}|{_NO_BAN_AI_COMMA_ITEM})(?:,\s*|[\s/-]+|$)|(?:{_NO_BAN_AI_MOD})(?:[\s/-]+|$))"
+)
 _RIDER_EXCLUSION_VERBS = (
     r"(?:prohibit(?:s|ed)?|forbid(?:s|den)?|forbade|outlaw(?:s|ed)?|disqualif(?:y|ies|ied)|"
     r"not\s+(?:permitted|allowed|accepted|acceptable|permissible|allowable|welcome|eligible)|"
@@ -1391,7 +1395,9 @@ _POLICY_LIFT_ACTION = (
     r"abandon(?:ing)?|scrap(?:ping)?|kill(?:ing)?|terminat(?:e|ing))"
 )
 _POLICY_LIFT_INTRANS = r"(?:ended|expired|ceased|lapsed|concluded|stopped|finished|terminated)"
-_POLICY_LIFT_NOUNS = r"(?:bans?|polic(?:y|ies)|restrictions?|rules?|prohibitions?|moratoriums?|moratoria|freeze|riders?|exclusions?|clauses?|addend(?:um|a))"
+_POLICY_LIFT_NOUNS = (
+    r"(?:bans?|polic(?:y|ies)|restrictions?|rules?|prohibitions?|moratoriums?|moratoria|freeze|riders?|exclusions?|clauses?|addend(?:um|a))"
+)
 _POLICY_PREP_OBJ = r"(?:\s+(?:on|against|for|regarding|concerning|around|about)(?:\s+[a-z0-9/'._-]+){1,10})?"
 _POLICY_CONJ_NP = (
     r"(?:\s+and\s+(?:(?:the|our|its|a|an|that|this|all|any)\s+)?"
@@ -2154,7 +2160,9 @@ _VERBLESS_NEG_TAG_END_RE = re.compile(
     re.I,
 )
 _DELIB_NO_CONJ_GAP = r"(?:(?!(?:and|but|yet|however|then|so|which|that|who)\b)[a-z0-9/'._-]+\s+)"
-_DELIB_BAN_NO_LIFT_GAP = rf"(?:(?!(?:and|but|yet|however|then|so|which|that|who|{_POLICY_LIFT_ACTION})\b)[a-z0-9/'._-]+\s+)"
+_DELIB_BAN_NO_LIFT_GAP = (
+    rf"(?:(?!(?:and|but|yet|however|then|so|which|that|who|{_POLICY_LIFT_ACTION})\b)[a-z0-9/'._-]+\s+)"
+)
 _DELIB_BAN_NOUN_OR_GERUND = (
     r"(?:ban(?:s|ning)?|prohibit(?:ing|ions?)?|forbid(?:ding)?|reject(?:ing|ions?)?|disallow(?:ing)?|"
     r"bar(?:ring)?|excluding|exclusions?|refus(?:ing|als?)|declin(?:ing)?|"
@@ -2796,7 +2804,8 @@ def _split_independent_and(clause: str) -> list[str]:
                 if not left_has_sub or has_comma:
                     should_split = True
                 elif (
-                    (_BAN_VERB_RE.search(right) or _NEGATED_VERB_RE.search(right) or _DIRECT_NO_AI_RE.search(right) or _HUMAN_ONLY_RE.search(right))
+                    (_BAN_VERB_RE.search(right) or _NEGATED_VERB_RE.search(right)
+                    or _DIRECT_NO_AI_RE.search(right) or _HUMAN_ONLY_RE.search(right))
                     and not _is_conditional_policy_clause(right)
                     and not _COND_SUB_RIGHT_RE.search(right)
                 ):
@@ -3615,7 +3624,10 @@ def _clause_ai_ban_hits(
         hits.append("direct_no_ai_clause")
         return hits
 
-    if (prev_perm_contrib_clause or (prev_perm_any_clause and has_contrib)) and _ELLIPTICAL_NEGATION_RE.search(stripped):
+    if (
+        (prev_perm_contrib_clause or (prev_perm_any_clause and has_contrib))
+        and _ELLIPTICAL_NEGATION_RE.search(stripped)
+    ):
         hits.append("elliptical_ai_ban")
         return hits
 
@@ -3690,7 +3702,8 @@ def _analyze_license_riders(text: str) -> list[str]:
     pending_rider_q: str | None = None
     for para in _PARA_SPLIT_RE.split(norm):
         sentences = _split_sentences_with_q(para)
-        # (eff_hits, sent_hist, sent_perm, sent_delib_lift, sent_lift, sent_adopt_lift, sent_ext_subj, sent_ext_contrast)
+        # (eff_hits, sent_hist, sent_perm, sent_delib_lift, sent_lift, sent_adopt_lift, sent_ext_subj,
+        # sent_ext_contrast)
         sent_records: list[tuple[list[str], bool, bool, bool, bool, bool, bool, bool]] = []
         prior_rider_mentioned = False
         pending_rider_stance: str | None = None
@@ -3813,7 +3826,10 @@ def _analyze_license_riders(text: str) -> list[str]:
                 ):
                     prior_rider_mentioned = True
                     pending_rider_stance = None
-                elif _clause_rejects_prior_proposal(clean_c) or _clause_adopts_lift(clean_c) or _clause_lifts_prior_ban(clean_c, "rider"):
+                elif (
+                    _clause_rejects_prior_proposal(clean_c) or _clause_adopts_lift(clean_c)
+                    or _clause_lifts_prior_ban(clean_c, "rider")
+                ):
                     pending_rider_stance = None
                 is_perm = (
                     (_clause_is_net_permissive(clean_c, "rider") or bool(_PLAIN_LICENSE_ALLOW_RE.search(clean_c)))
@@ -3826,9 +3842,9 @@ def _analyze_license_riders(text: str) -> list[str]:
                 pending_rider_stance = None
 
             def _rider_clause_reversed(idx_i: int) -> bool:
-                ci = clause_meta[idx_i][0]
+                ci = clause_meta[idx_i][0]  # noqa: B023
                 ci_has_policy_noun = bool(_POLICY_LIFT_NOUNS_RE.search(ci.text))
-                for j, (cj, rhits_j, perm, _) in enumerate(clause_meta):
+                for j, (cj, rhits_j, perm, _) in enumerate(clause_meta):  # noqa: B023
                     if j == idx_i or cj.is_external or rhits_j:
                         continue
                     if j > idx_i and (
@@ -3846,7 +3862,8 @@ def _analyze_license_riders(text: str) -> list[str]:
                             _HUMAN_SUBJECT_RE.search(cj.text)
                             or (
                                 (_NON_CODE_ARTIFACT_RE.search(cj.text) or _SCOPED_NON_CODE_DOMAIN_RE.search(cj.text))
-                                and not _CORE_CODE_CONTRIB_RE.search(_NON_CODE_ARTIFACT_RE.sub(" non_code_artifact ", cj.text))
+                                and not _CORE_CODE_CONTRIB_RE.search(
+                                    _NON_CODE_ARTIFACT_RE.sub(" non_code_artifact ", cj.text))
                             )
                         )
                     ):
@@ -3872,8 +3889,8 @@ def _analyze_license_riders(text: str) -> list[str]:
                 return False
 
             def _rider_lift_adopted(idx_i: int) -> bool:
-                ci_has_policy_noun = bool(_POLICY_LIFT_NOUNS_RE.search(clause_meta[idx_i][0].text))
-                for j, (cj, rhits_j, perm, _) in enumerate(clause_meta):
+                ci_has_policy_noun = bool(_POLICY_LIFT_NOUNS_RE.search(clause_meta[idx_i][0].text))  # noqa: B023
+                for j, (cj, rhits_j, perm, _) in enumerate(clause_meta):  # noqa: B023
                     if j <= idx_i or cj.is_external or rhits_j:
                         continue
                     if (
@@ -3886,7 +3903,7 @@ def _analyze_license_riders(text: str) -> list[str]:
                 return False
 
             def _rider_clause_ext_contrasted(idx_i: int) -> bool:
-                for j, (cj, rhits_j, perm, _) in enumerate(clause_meta):
+                for j, (cj, rhits_j, perm, _) in enumerate(clause_meta):  # noqa: B023
                     if j <= idx_i or cj.is_external or rhits_j:
                         continue
                     if _clause_is_rider_self_contrast_allow(cj.text, perm):
@@ -3901,7 +3918,10 @@ def _analyze_license_riders(text: str) -> list[str]:
             for idx, (c, rhits, perm, is_delib_lift) in enumerate(clause_meta):
                 if c.is_external:
                     continue
-                is_hist = c.is_historical or bool(_PAST_TENSE_BAN_RE.search(c.text) and not _PRESENT_ACTIVE_BAN_RE.search(c.text))
+                is_hist = (
+                    c.is_historical or bool(_PAST_TENSE_BAN_RE.search(c.text)
+                    and not _PRESENT_ACTIVE_BAN_RE.search(c.text))
+                )
                 is_ext_subj = _is_external_subject_clause(c.text)
                 reversed_hist = is_hist and _rider_clause_reversed(idx)
                 reversed_lift = is_delib_lift and _rider_lift_adopted(idx)
@@ -3947,7 +3967,10 @@ def _analyze_license_riders(text: str) -> list[str]:
                             sent_ext_subj = _is_external_subject_clause(joined_kept)
                         eff_hits.append(name)
 
-            if not eff_hits and q_pol == "ask_allow" and _QA_SHORT_NEG_RE.search(sent) and not _clause_is_net_permissive(sent, "rider"):
+            if (
+                not eff_hits and q_pol == "ask_allow" and _QA_SHORT_NEG_RE.search(sent)
+                and not _clause_is_net_permissive(sent, "rider")
+            ):
                 eff_hits.append("qa_negative_answer_license_rider")
                 sent_ext_subj = False
             elif (
@@ -3998,7 +4021,8 @@ def _analyze_license_riders(text: str) -> list[str]:
                 )
             )
             sent_records.append(
-                (eff_hits, sent_hist, sent_perm, sent_delib_lift, sent_lift, sent_adopt_lift, sent_ext_subj, sent_ext_contrast)
+                (eff_hits, sent_hist, sent_perm, sent_delib_lift, sent_lift,
+                sent_adopt_lift, sent_ext_subj, sent_ext_contrast)
             )
 
         for idx, (hits, is_hist, _, is_dlift, _, _, is_ext_s, _) in enumerate(sent_records):
@@ -4053,7 +4077,10 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
                 pending_q = None
                 if _AI_ACTOR_RE.search(q_stripped):
                     active_ai_topic = True
-                    if _CONTRIB_OBJECT_RE.search(q_stripped) or _IMPLICIT_CONTRIB_AI_RE.search(q_stripped) or _QA_ALLOW_VERB_RE.search(q_stripped):
+                    if (
+                        _CONTRIB_OBJECT_RE.search(q_stripped) or _IMPLICIT_CONTRIB_AI_RE.search(q_stripped)
+                        or _QA_ALLOW_VERB_RE.search(q_stripped)
+                    ):
                         active_contrib_topic = True
                     if (
                         _BAN_VERB_RE.search(q_stripped)
@@ -4139,7 +4166,8 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
                     and _is_deliberative_allow(c.text)
                     and (has_ai or active_ai_topic)
                     and (has_contrib or active_contrib_topic)
-                    and exempt not in ("conditional", "privacy", "maintainer_tooling", "not_required", "generic_disclosure", "non_code_artifact")
+                    and exempt not in ("conditional", "privacy", "maintainer_tooling",
+                        "not_required", "generic_disclosure", "non_code_artifact")
                 )
                 is_adopted_allow_1c = bool(
                     _ADOPTED_ALLOW_PROPOSAL_RE.search(c.text)
@@ -4155,7 +4183,10 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
                     prev_scoped_ai_perm=prev_scoped_ai_perm,
                     prior_ai_ban_mentioned=prior_ai_ban_mentioned,
                 )
-                if not hits and is_delib_lift and not is_rider_mention and has_ai and (has_contrib or _POLICY_WORD_RE.search(stripped)):
+                if (
+                    not hits and is_delib_lift and not is_rider_mention and has_ai and (has_contrib
+                    or _POLICY_WORD_RE.search(stripped))
+                ):
                     hits.append("retained_ai_ban")
                 if not hits and pending_proposal_stance == "allow":
                     if _clause_rejects_prior_proposal(c.text) and not _is_ai_ban_double_neg(c.text):
@@ -4255,7 +4286,9 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
                     and not is_delib_allow
                     and not _STANDALONE_REVERSAL_RE.search(c.text)
                 )
-                is_curr_perm = _clause_is_net_permissive(c.text, "ai_ban") and not is_hist and not is_delib_allow and not hits
+                is_curr_perm = (
+                    _clause_is_net_permissive(c.text, "ai_ban") and not is_hist and not is_delib_allow and not hits
+                )
 
                 sub_records.append((c, hits, is_hist, is_past, is_curr_perm, has_ai, has_anaph, is_delib_lift))
 
@@ -4270,7 +4303,10 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
                 elif is_delib_allow:
                     pending_proposal_stance = "allow"
                     sent_set_proposal_stance = True
-                elif _clause_rejects_prior_proposal(c.text) or _clause_adopts_lift(c.text) or _clause_lifts_prior_ban(c.text, "ai_ban"):
+                elif (
+                    _clause_rejects_prior_proposal(c.text) or _clause_adopts_lift(c.text)
+                    or _clause_lifts_prior_ban(c.text, "ai_ban")
+                ):
                     pending_proposal_stance = None
 
                 if has_ai:
@@ -4350,8 +4386,8 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
                 ext_ai_perm_seen = False
 
             def _clause_reverses_hist(j: int, i: int) -> bool:
-                ci = sub_records[i][0]
-                cj, hits_j, _, _, perm_j, ai_j, anaph_j, _ = sub_records[j]
+                ci = sub_records[i][0]  # noqa: B023
+                cj, hits_j, _, _, perm_j, ai_j, anaph_j, _ = sub_records[j]  # noqa: B023
                 if hits_j or cj.is_external or cj.is_causal_rationale:
                     return False
                 if j < i:
@@ -4388,8 +4424,8 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
             def _clause_reverses_past(j: int, i: int) -> bool:
                 if j <= i:
                     return False
-                ci = sub_records[i][0]
-                cj, hits_j, _, _, perm_j, ai_j, anaph_j, _ = sub_records[j]
+                ci = sub_records[i][0]  # noqa: B023
+                cj, hits_j, _, _, perm_j, ai_j, anaph_j, _ = sub_records[j]  # noqa: B023
                 if hits_j or cj.is_external or cj.is_causal_rationale:
                     return False
                 if (
@@ -4413,8 +4449,8 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
             def _clause_adopts_delib_lift(j: int, i: int) -> bool:
                 if j <= i:
                     return False
-                ci = sub_records[i][0]
-                cj, hits_j, _, _, perm_j, ai_j, anaph_j, _ = sub_records[j]
+                ci = sub_records[i][0]  # noqa: B023
+                cj, hits_j, _, _, perm_j, ai_j, anaph_j, _ = sub_records[j]  # noqa: B023
                 if hits_j or cj.is_external or cj.is_causal_rationale:
                     return False
                 if (
@@ -4574,7 +4610,8 @@ def _analyze_ai_ban_clauses(text: str) -> list[str]:
                     sent_all_past_or_hist and not sent_all_hist,
                     sent_all_delib_lift,
                     sent_all_ext_contrastable,
-                    (sent_has_curr_perm, sent_has_lift, sent_has_rev_cue, sent_has_topic_ref, sent_has_adopt_lift, sent_has_self_neg),
+                    (sent_has_curr_perm, sent_has_lift, sent_has_rev_cue, sent_has_topic_ref,
+                    sent_has_adopt_lift, sent_has_self_neg),
                 )
             )
 
