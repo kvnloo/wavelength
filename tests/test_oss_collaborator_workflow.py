@@ -1190,3 +1190,95 @@ def test_r3_p1_2_a_reraised_flag_during_a_cooldown_outlasts_it(tmp_path, db_path
         assert (state, stamp[:10]) == ("AWAITING_RECIP", _ago(0)[:10])
         assert cooldown > _ago(0)
         assert graph.check_reciprocity(conn, _bob(conn))["state"] == "COOLDOWN_30D"
+
+
+# --- fourth review round --------------------------------------------------------------------
+
+@pytest.mark.parametrize("update", ["outbound bump", "empty case variant"])
+def test_r4_p1_1_only_new_source_inbound_releases_an_outbound_dm(tmp_path, db_path, update):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(90))
+    _sql(nexus, "UPDATE targets SET awaiting_recip=0 WHERE person_id=2")
+    _sql(nexus, "CREATE TABLE x_contacts (id TEXT, handle TEXT, dm_sent INTEGER, dm_recv INTEGER,"
+                " last_interaction_at TEXT)")
+    _sql(nexus, "INSERT INTO x_contacts VALUES ('7', 'bob-x', 2, 2, ?)", (_ago(60),))
+    with db.connect(db_path) as conn:
+        sync_z0id.sync_from_z0id(conn, nexus)
+        eid = graph.find_entity(conn, "x", "bob-x")
+        if update == "outbound bump":  # a local inbound DM must not pass for a new source one
+            graph.record_touch(conn, eid, "x", "in", "dm")
+            conn.execute("UPDATE touches SET occurred_at=? WHERE direction='in' AND summary NOT GLOB 'sync:*'"
+                         " AND kind='dm'", (_ago(2),))
+            conn.commit()
+        graph.record_touch(conn, eid, "x", "out", "dm")
+        assert graph.check_contact_policy(conn, eid)["allowed"] is False
+        if update == "outbound bump":
+            _sql(nexus, "UPDATE x_contacts SET dm_sent=3, last_interaction_at=?", (_ago(-1),))
+        else:
+            _sql(nexus, "UPDATE x_contacts SET dm_recv=3, last_interaction_at=?", (_ago(55),))  # old backfill
+            _sql(nexus, "INSERT INTO x_contacts VALUES ('7', 'Bob-X', 0, 0, ?)", (_ago(-1),))
+        for _ in range(2):
+            sync_z0id.sync_from_z0id(conn, nexus)
+            verdict = graph.check_contact_policy(conn, eid)
+            assert (verdict["allowed"], verdict["blocked_by"]) == (False, "AWAITING_RECIP")
+            assert graph.check_reciprocity(conn, eid)["can_dm"] is False
+        _sql(nexus, "UPDATE x_contacts SET dm_recv=dm_recv+1, last_interaction_at=? WHERE dm_sent > 0", (_ago(-1),))
+        sync_z0id.sync_from_z0id(conn, nexus)  # a real reply
+        assert _target_row(conn, eid)[0] == "WARM_BRIDGE"
+        assert graph.check_reciprocity(conn, eid)["can_dm"] is True
+
+
+def test_r4_p1_2_first_sync_keeps_a_new_hold_and_repairs_an_old_stamp(tmp_path, db_path):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(60))
+    _sql(nexus, "UPDATE targets SET awaiting_recip=0 WHERE person_id=2")
+    with db.connect(db_path) as conn:
+        bob, carol = _person(conn, "bob-builds"), _person(conn, "carol-ml")
+        stamp = _ago(0)
+        _hold(conn, bob, "AWAITING_RECIP", stamp)  # as the earlier version stored it: no history yet
+        _hold(conn, carol, "AWAITING_RECIP", stamp)  # a sync stamp over outreach already on file
+        _touch(conn, carol, _ago(5))
+        for _ in range(2):
+            sync_z0id.sync_from_z0id(conn, nexus)
+            assert _target_row(conn, bob)[:2] == ("AWAITING_RECIP", stamp)
+            assert graph.check_contact_policy(conn, bob)["blocked_by"] == "AWAITING_RECIP"
+            assert _target_row(conn, carol)[1][:10] == _ago(5)[:10]
+
+
+@pytest.mark.parametrize("empty", [None, ""])
+@pytest.mark.parametrize("source", ["nexus", "wide"])
+def test_r4_p1_3_empty_audit_fields_keep_the_stored_block(tmp_path, db_path, source, empty):
+    nexus = _nexus(tmp_path / "nexus.db", _ago(3))
+    wide = tmp_path / "wide.db"
+    path, table, key = (nexus, "repo_intel", "repo") if source == "nexus" else (wide, "repos", "full_name")
+    _sql(path, f"CREATE TABLE {table} ({key} TEXT, stars INTEGER, policy_tier TEXT, policy_note TEXT)")
+    _sql(path, f"INSERT INTO {table} VALUES (?, 100, ?, ?)", (REPO.lower(), empty, empty))
+    _sql(path, f"INSERT INTO {table} VALUES ('acme-labs/prose', 100, ?, ?)", (empty, empty))
+
+    def sync() -> None:
+        sync_z0id.sync_from_z0id(conn, nexus, wide_db_path=wide if source == "wide" else None)
+
+    with db.connect(db_path) as conn:
+        _intel(conn, REPO, ["policy:AI_BAN"], "a library", _ago(9))
+        _intel(conn, REPO.lower(), ["policy:OPEN_STANDARD"], "", _ago(1))
+        _intel(conn, "acme-labs/prose", [], "We do not accept AI-generated pull requests.")
+        for _ in range(2):
+            sync()
+            for repo in (REPO, "acme-labs/prose"):
+                assert policy.check_repo_policy(conn, repo)["kind"] == "AI_BAN", repo
+        _sql(path, f"UPDATE {table} SET policy_tier='OPEN_STANDARD'")
+        sync()
+        for repo in (REPO, "acme-labs/prose"):
+            assert policy.check_repo_policy(conn, repo)["blocked"] is False, repo
+
+
+@pytest.mark.parametrize(("sentence", "blocked"), [
+    ("We do not accept AI-generated pull requests, whether from Copilot or any other tool.", True),
+    ("We do not accept AI-generated pull requests from Copilot, ChatGPT or Claude.", True),
+    ("We do not accept code from AI tools like Copilot.", True),
+    ("Some of us use Copilot, but we do not accept AI-generated pull requests.", True),
+    ("We do not accept AI-generated PRs from Gemini models.", False),
+    ("We welcome AI help, but do not open AI-generated PRs with Gemini.", False),
+])
+def test_r4_p1_4_naming_a_tool_does_not_narrow_a_blanket_ban(conn, sentence, blocked):
+    learned = playbooks.learn_playbook(conn, _fake_github({"CONTRIBUTING.md": sentence + "\n"}), "acme-labs/widget")
+    assert ("AI_BAN" in learned["bans"]) is blocked
+    assert policy.check_repo_policy(conn, REPO)["blocked"] is blocked

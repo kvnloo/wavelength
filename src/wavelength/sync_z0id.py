@@ -364,6 +364,7 @@ def sync_from_z0id(
                     eid_to_x_acct_ids.setdefault(veid, set()).add(aid)
         prev_dm_counts: dict[tuple[int, str], tuple[int, int]] = {}
         pending_dm_rows: dict[tuple[int, str], list[dict[str, Any]]] = {}
+        source_dm: dict[tuple[int, str], dict[str, Any]] = {}  # the source row stored per channel
         dm_touched_eids: set[int] = set()
         targets_awaiting_eids: set[int] = set()
         targets_warm_eids: set[int] = set()
@@ -706,6 +707,7 @@ def sync_from_z0id(
                     strictest,
                     key=lambda r: (r["last_at"] or "", r["sent"], r["recv"], r["ev_url"]),
                 )
+                source_dm[(eid, channel)] = winner
                 all_flags = tuple(sorted({f for r in non_zero for f in r["flags"]}))
                 _upsert_sync_dm_touch(
                     eid,
@@ -829,15 +831,13 @@ def sync_from_z0id(
                     counters["targets_synced"] += 1
                 elif warm_chs:
                     replied_ts: list[str] = []
-                    for ch, info in warm_chs:
-                        prev = prev_dm_counts.get((eid, ch))
-                        cur_recv = int(info.get("recv") or 0)
-                        src_last = max((r["last_at"] for r in pending_dm_rows.get((eid, ch), [])), default="")
-                        if prev is not None:
-                            if cur_recv > prev[1]:
-                                replied_ts.append(src_last)
-                        elif cur_recv > 0 and eid not in targets_awaiting_eids:
-                            replied_ts.append(src_last)
+                    for ch, _info in warm_chs:
+                        # Source against source: ``_info`` also counts local DMs, which are no news from it.
+                        # The count and its date come from one row, so a newer empty row cannot date a reply.
+                        row, prev = source_dm.get((eid, ch)), prev_dm_counts.get((eid, ch))
+                        seen = prev[1] if prev else 0
+                        if row and row["recv"] > seen and (prev or eid not in targets_awaiting_eids):
+                            replied_ts.append(row["last_at"])
 
                     has_two_way = any(info.get("status") == "warm" for _, info in warm_chs)
                     best_ch, best_info = max(warm_chs, key=lambda kv: (kv[1].get("last_at") or "", kv[0]))
@@ -1078,6 +1078,12 @@ def sync_from_z0id(
             return eid
 
         with conn:
+            # Start each running hold from what is already on file, before history imported below can move it.
+            for eid, stored in conn.execute(
+                "SELECT entity_id, state_changed_at FROM targets WHERE state='AWAITING_RECIP'"
+            ).fetchall():
+                graph.set_hold_floor(conn, eid, graph.awaiting_since(conn, eid, stored))
+
             # 1. Entities
             if "entities" in src_tables:
                 ent_cols = _cols(src, "entities")
@@ -1513,9 +1519,12 @@ def sync_from_z0id(
                         raw_tier_norm = raw_tier_norm[7:].strip()
                     if raw_tier_norm in _AUDITED_OPEN_TIERS:
                         nexus_open_tier_repos.add(rk)
-                    if audits:
-                        _reset_stale_policy_topics_once(rk)
                     eff_tier = _effective_repo_policy_tier(tier_clean, raw_descr)
+                    # Only a row that says something replaces the stored audit; empty fields are no verdict.
+                    has_tier = eff_tier not in ("", "UNAUDITED")
+                    if audits and (has_tier or (desc_col == "policy_note" and raw_descr.strip())):
+                        _reset_stale_policy_topics_once(rk)
+                    row_desc_set = desc_set if has_tier or raw_descr.strip() else "repo_intel.description"
                     merged_topics, best_tier = _merge_repo_policy_topics(
                         repo_topics_map.get(rk, []), eff_tier
                     )
@@ -1526,7 +1535,7 @@ def sync_from_z0id(
                         "INSERT INTO repo_intel(repo, stars, language, description, topics_json, updated_at) "
                         "VALUES (?, ?, ?, ?, ?, ?) "
                         f"ON CONFLICT(repo) DO UPDATE SET stars=excluded.stars, language={lang_set}, "
-                        f"description={desc_set}, "
+                        f"description={row_desc_set}, "
                         "topics_json=excluded.topics_json, updated_at=excluded.updated_at",
                         (
                             canonical_repo,
@@ -2305,9 +2314,12 @@ def sync_from_z0id(
                                 pol_norm = pol_c.strip().upper()
                                 if pol_norm.startswith("POLICY:"):
                                     pol_norm = pol_norm[7:].strip()
-                                if wcols & _AUDIT_COLS:
-                                    _reset_stale_policy_topics_once(rk)
                                 eff_pol = _effective_repo_policy_tier(pol_c, raw_note)
+                                has_tier = eff_pol not in ("", "UNAUDITED")
+                                if wcols & _AUDIT_COLS and (
+                                    has_tier or ("policy_note" in wcols and raw_note.strip())
+                                ):
+                                    _reset_stale_policy_topics_once(rk)
                                 merged_topics, best_tier = _merge_repo_policy_topics(
                                     repo_topics_map.get(rk, []), eff_pol
                                 )
@@ -2322,7 +2334,7 @@ def sync_from_z0id(
                                     and check_license_rider(note_c)["blocked"]
                                 ):
                                     note_for_desc = ""
-                                if not wcols & {"policy_note", "description"}:
+                                if not wcols & {"policy_note", "description"} or not (has_tier or raw_note.strip()):
                                     desc_update_expr = "repo_intel.description"
                                 elif rk in nexus_open_tier_repos and best_tier not in _AUDITED_OPEN_TIERS:
                                     desc_update_expr = "excluded.description"

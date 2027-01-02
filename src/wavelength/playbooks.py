@@ -43,7 +43,13 @@ _VISIBILITY = "visibility"
 _GENERIC_AI = re.compile(r"\b(?:AI|A\.I\.|LLMs?|artificial intelligence|generative)(?!\w)", re.I)
 _NAMED_MODEL = re.compile(
     r"\b(?:claude|chatgpt|gpt[\w.-]*|gemini|copilot|codex|grok|llama|mistral|deepseek|qwen|kimi)\b", re.I)
-_EXAMPLES = re.compile(r"\([^)]*\)|\b(?:such as|e\.g\.|including)\b.*", re.I)
+_EXAMPLES = re.compile(r"\([^)]*\)|\b(?:such as|e\.g\.|including|for (?:example|instance))\b.*", re.I)
+# Wording that extends a rule past the tool it names.
+_CATCH_ALL = re.compile(
+    r"\b(?:(?:any|all|every)\s+(?:other|tools?|models?|assistants?|agents?)|anything|regardless|"
+    r"(?:or|and)\s+(?:an)?other|(?:or|and)\s+(?:similar|otherwise|the\s+like)|"
+    r"(?:tools?|assistants?)\s+like)\b", re.I)
+_CLAUSE_BREAK = re.compile(r";|\bbut\b", re.I)
 _BLOCK_BREAK = re.compile(r"\n\s*\n|\n(?=\s*(?:[-*+]|\d+\.)\s)|(?m:^(\s{0,3}#.*)$)")
 _QUOTE_MARK = re.compile(r"^\s{0,3}>[ \t]?", re.M)
 _WELCOME = re.compile(r"\bwelcom\w*", re.I)
@@ -116,12 +122,20 @@ def _json_list(raw: str | None) -> list[Any]:
     return parsed if isinstance(parsed, list) else []
 
 
+def _one_tool_rule(text: str) -> bool:
+    """Whether ``text`` restricts one named model or tool and nothing beyond it."""
+    names = {n.lower() for n in _NAMED_MODEL.findall(_EXAMPLES.sub("", text))}
+    return len(names) == 1 and not _CATCH_ALL.search(text)
+
+
 def _blanket_sentences(contributing: str) -> list[str]:
     """The CONTRIBUTING sentences, unwrapped, that ban AI contributions outright."""
     found = []
     for block in _BLOCK_BREAK.split(_QUOTE_MARK.sub("", contributing)):
-        for s in _SENTENCE_BREAK.split(" ".join((block or "").split())):
-            if not _GENERIC_AI.search(s) or _NAMED_MODEL.search(_EXAMPLES.sub("", s)):
+        sentences = _SENTENCE_BREAK.split(" ".join((block or "").split()))
+        # A tool named in one clause does not narrow a ban stated in another.
+        for s in (c for x in sentences for c in (_CLAUSE_BREAK.split(x) if _NAMED_MODEL.search(x) else [x])):
+            if not _GENERIC_AI.search(s) or _one_tool_rule(s):
                 continue
             hits = set(check_license_rider(s)["matches"])
             if hits and (hits & _NEGATED or not _WELCOME.search(s)):
